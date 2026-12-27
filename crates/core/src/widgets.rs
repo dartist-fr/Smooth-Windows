@@ -44,7 +44,7 @@ impl WidgetKind {
 }
 
 /// One widget: shown or not, and where. Coordinates are desktop pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WidgetCfg {
     pub enabled: bool,
@@ -52,14 +52,24 @@ pub struct WidgetCfg {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// Own opacity 0.35..=1; `None` follows the global widget opacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// Own tint as `#rrggbb`; empty follows the bar palette.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tint: String,
+    /// Text size multiplier, 0.8..=1.4.
+    #[serde(default = "one")]
+    pub text_scale: f32,
 }
+fn one() -> f32 { 1.0 }
 impl WidgetCfg {
     pub const MIN_W: i32 = 150;
     pub const MIN_H: i32 = 90;
     pub const MAX_W: i32 = 900;
     pub const MAX_H: i32 = 900;
     fn at(x: i32, y: i32, w: i32, h: i32) -> Self {
-        Self { enabled: true, x, y, w, h }
+        Self { enabled: true, x, y, w, h, opacity: None, tint: String::new(), text_scale: 1.0 }
     }
     pub fn repair(&mut self) {
         self.w = self.w.clamp(Self::MIN_W, Self::MAX_W);
@@ -67,12 +77,35 @@ impl WidgetCfg {
         // A position far off every screen is a typo, not a place.
         self.x = self.x.clamp(-4000, 16000);
         self.y = self.y.clamp(-4000, 16000);
+        if let Some(o) = self.opacity {
+            self.opacity = if o.is_finite() { Some(o.clamp(0.35, 1.0)) } else { None };
+        }
+        if parse_tint(&self.tint).is_none() { self.tint.clear(); }
+        self.text_scale = if self.text_scale.is_finite() { self.text_scale.clamp(0.8, 1.4) } else { 1.0 };
     }
 }
 impl Default for WidgetCfg {
     fn default() -> Self {
         Self::at(24, 24, 260, 150)
     }
+}
+
+/// One sticky note: its text and its colour (`#rrggbb`, empty = glass).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Note {
+    pub text: String,
+    pub color: String,
+}
+/// Note colours offered in the widget, as `#rrggbb`.
+pub const NOTE_COLORS: [&str; 6] = ["", "#f6c453", "#7bd88f", "#6cb8f5", "#f58fb1", "#b49af5"];
+
+/// `#rrggbb` to (r, g, b) in 0..=1, for per-widget tints and note colours.
+pub fn parse_tint(s: &str) -> Option<(f32, f32, f32)> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some((((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0))
 }
 
 /// All the desktop widgets and what they show.
@@ -97,7 +130,37 @@ pub struct Widgets {
     pub shortcut_paths: Vec<String>,
     /// The picture the photo widget shows, as a path. Empty: none yet.
     pub photo_path: String,
+    /// Glass blur strength 0 (plain tint) to 1 (strongest).
+    #[serde(default = "default_blur")]
+    pub glass_blur: f32,
+    /// Snap to a grid while dragging.
+    #[serde(default = "yes")]
+    pub snap: bool,
+    /// All notes; the widget shows `note_index`. Migrated from `note_text`.
+    #[serde(default)]
+    pub notes_list: Vec<Note>,
+    #[serde(default)]
+    pub note_index: usize,
+    /// Clock: 0 = follow the bar setting, 1 = 24 h, 2 = 12 h.
+    #[serde(default)]
+    pub clock_format: u8,
+    #[serde(default)]
+    pub clock_seconds: bool,
+    /// Clock offset from local time in minutes; `None` = local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_tz_offset: Option<i32>,
+    /// Folder the photo widget cycles through when slideshow is on.
+    #[serde(default)]
+    pub photo_folder: String,
+    #[serde(default)]
+    pub photo_slideshow: bool,
+    /// Seconds per picture in slideshow mode.
+    #[serde(default = "default_interval")]
+    pub photo_interval: u32,
 }
+fn default_blur() -> f32 { 0.6 }
+fn yes() -> bool { true }
+fn default_interval() -> u32 { 60 }
 impl Default for Widgets {
     fn default() -> Self {
         // A first arrangement down the left of the screen, then a second
@@ -116,6 +179,16 @@ impl Default for Widgets {
             note_text: String::new(),
             shortcut_paths: vec![],
             photo_path: String::new(),
+            glass_blur: default_blur(),
+            snap: true,
+            notes_list: vec![],
+            note_index: 0,
+            clock_format: 0,
+            clock_seconds: false,
+            clock_tz_offset: None,
+            photo_folder: String::new(),
+            photo_slideshow: false,
+            photo_interval: default_interval(),
         }
     }
 }
@@ -158,9 +231,70 @@ impl Widgets {
         if self.note_text.chars().count() > 4000 {
             self.note_text = self.note_text.chars().take(4000).collect();
         }
+        self.glass_blur = if self.glass_blur.is_finite() { self.glass_blur.clamp(0.0, 1.0) } else { default_blur() };
+        self.clock_format = self.clock_format.min(2);
+        if let Some(o) = self.clock_tz_offset { self.clock_tz_offset = Some(o.clamp(-12 * 60, 14 * 60)); }
+        self.photo_interval = self.photo_interval.clamp(5, 3600);
+        // Migration: the single sw.5 note becomes the first note.
+        if self.notes_list.is_empty() && !self.note_text.is_empty() {
+            self.notes_list.push(Note { text: self.note_text.clone(), color: String::new() });
+        }
+        self.notes_list.truncate(12);
+        for n in &mut self.notes_list {
+            if n.text.chars().count() > 4000 { n.text = n.text.chars().take(4000).collect(); }
+            if parse_tint(&n.color).is_none() { n.color.clear(); }
+        }
+        if self.note_index >= self.notes_list.len() { self.note_index = self.notes_list.len().saturating_sub(1); }
+        // Keep the legacy field in step so older builds still read a note.
+        if let Some(n) = self.notes_list.get(self.note_index) { self.note_text = n.text.clone(); }
     }
 }
 
+
+/// Snap a dragged coordinate to the nearest grid line when close enough.
+pub fn snap(v: i32, grid: i32, threshold: i32) -> i32 {
+    if grid <= 1 { return v; }
+    let near = (v as f32 / grid as f32).round() as i32 * grid;
+    if (near - v).abs() <= threshold { near } else { v }
+}
+
+/// A ready-made arrangement: kind, x, y, w, h for a screen of `sw`×`sh`.
+/// Presets: 0 = default columns, 1 = left column, 2 = corners, 3 = top row.
+pub fn layout_preset(preset: u8, sw: i32, sh: i32) -> Vec<(WidgetKind, i32, i32, i32, i32)> {
+    let d = Widgets::default();
+    match preset {
+        1 => WidgetKind::ALL.iter().enumerate().map(|(i, k)| {
+            let c = d.get(*k);
+            (*k, 24, 24 + i as i32 * ((sh - 48).max(200) / 8), c.w, ((sh - 48).max(200) / 8 - 12).clamp(90, 260))
+        }).collect(),
+        2 => {
+            let spots = [(24, 24), (sw - 284, 24), (24, sh - 274), (sw - 304, sh - 214), (24, sh / 2 - 95), (sw - 304, sh / 2 - 75), (sw / 2 - 130, 24), (sw / 2 - 130, sh - 214)];
+            WidgetKind::ALL.iter().zip(spots).map(|(k, (x, y))| { let c = d.get(*k); (*k, x.max(0), y.max(0), c.w, c.h) }).collect()
+        }
+        3 => WidgetKind::ALL.iter().enumerate().map(|(i, k)| {
+            let c = d.get(*k);
+            (*k, 24 + i as i32 * ((sw - 48).max(400) / 8), 24, ((sw - 48).max(400) / 8 - 12).clamp(150, 300), c.h)
+        }).collect(),
+        _ => WidgetKind::ALL.iter().map(|k| { let c = d.get(*k); (*k, c.x, c.y, c.w, c.h) }).collect(),
+    }
+}
+
+/// Clock label for a time of day in seconds. `format`: 0/1 = 24 h, 2 = 12 h.
+pub fn clock_label(day_secs: i64, format: u8, seconds: bool) -> String {
+    let s = day_secs.rem_euclid(86_400);
+    let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60);
+    let tail = if seconds { format!(":{sec:02}") } else { String::new() };
+    if format == 2 {
+        format!("{}:{m:02}{tail} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+    } else {
+        format!("{h}:{m:02}{tail}")
+    }
+}
+
+/// One forecast day as a short line: name, low, high (already in the unit).
+pub fn forecast_line(day: &str, low: i32, high: i32) -> String {
+    format!("{day}  {low}° / {high}°")
+}
 
 /// A widget position that can actually be seen: unchanged while any part of
 /// it lies inside `view` (left, top, right, bottom of the virtual screen),
@@ -223,8 +357,6 @@ pub fn percent(part: u64, whole: u64) -> u32 {
 mod tests {
     use super::*;
     #[test]
-    
-    #[test]
     fn lost_widgets_come_back_into_view() {
         let view = (0, 0, 1920, 1080);
         assert_eq!(bring_into_view(24, 24, 260, 130, view, (24, 24)), (24, 24));
@@ -280,6 +412,41 @@ mod tests {
         assert_eq!(&sunday[..4], &[None, None, Some(1), Some(2)]);
         // February of a leap year.
         assert_eq!(month_cells(2028, 2, true).iter().flatten().count(), 29);
+    }
+    #[test]
+    #[test]
+    fn per_widget_style_and_migration() {
+        // An old sw.5 config: no new fields at all.
+        let mut w: Widgets = serde_json::from_str(r#"{"note_text":"hello","clock":{"enabled":true,"x":10,"y":20,"w":260,"h":130}}"#).unwrap();
+        w.repair();
+        assert_eq!((w.clock.x, w.clock.y), (10, 20));
+        assert_eq!(w.notes_list.len(), 1);
+        assert_eq!(w.notes_list[0].text, "hello");
+        assert!(w.snap && w.glass_blur > 0.0);
+        w.clock.opacity = Some(9.0);
+        w.clock.tint = "red".into();
+        w.clock.text_scale = 3.0;
+        w.repair();
+        assert_eq!(w.clock.opacity, Some(1.0));
+        assert!(w.clock.tint.is_empty());
+        assert_eq!(w.clock.text_scale, 1.4);
+        assert_eq!(parse_tint("#ff8000"), Some((1.0, 128.0 / 255.0, 0.0)));
+        assert_eq!(parse_tint("#xyz"), None);
+    }
+    #[test]
+    fn snapping_layouts_and_clock() {
+        assert_eq!(snap(103, 24, 8), 96);
+        assert_eq!(snap(110, 24, 8), 110);
+        assert_eq!(snap(50, 1, 8), 50);
+        for preset in 0..4 {
+            let l = layout_preset(preset, 1920, 1080);
+            assert_eq!(l.len(), 8);
+            assert!(l.iter().all(|(_, x, y, w, h)| *x >= 0 && *y >= 0 && *w >= 150 && *h >= 90));
+        }
+        assert_eq!(clock_label(13 * 3600 + 5 * 60 + 9, 1, true), "13:05:09");
+        assert_eq!(clock_label(13 * 3600 + 5 * 60, 2, false), "1:05 PM");
+        assert_eq!(clock_label(0, 2, false), "12:00 AM");
+        assert_eq!(forecast_line("Tue", 3, 9), "Tue  3° / 9°");
     }
     #[test]
     fn sizes_and_percents() {

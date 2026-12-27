@@ -1182,7 +1182,21 @@ impl App {
                 self.dirty |= topic::WALL;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
-                c.bar.icons.insert(id.clone(), path.clone());
+                match id.as_str() {
+                    "__widget_shortcut" => {
+                        if !c.widgets.shortcut_paths.contains(&path) {
+                            c.widgets.shortcut_paths.push(path.clone());
+                        }
+                    }
+                    "__widget_photo" => c.widgets.photo_path = path.clone(),
+                    "__widget_folder" => {
+                        c.widgets.photo_folder = path.clone();
+                        c.widgets.photo_slideshow = true;
+                    }
+                    _ => {
+                        c.bar.icons.insert(id.clone(), path.clone());
+                    }
+                }
             }),
             Msg::Picked(p) => self.picked(p),
         }
@@ -2291,13 +2305,52 @@ impl App {
                 util::open(&path);
             }
             DeskEv::Note(text) => {
-                if self.st.cfg.widgets.note_text != text {
-                    self.st.cfg.widgets.note_text = text;
+                let w = &mut self.st.cfg.widgets;
+                if w.notes_list.is_empty() {
+                    w.notes_list.push(smooth_core::widgets::Note::default());
+                }
+                let i = w.note_index.min(w.notes_list.len() - 1);
+                if w.notes_list[i].text != text {
+                    w.notes_list[i].text = text.clone();
+                    w.note_text = text;
                     self.unsaved.config = true;
                     self.after(Tick::Save, 800);
                 }
             }
             DeskEv::ToggleLock => self.set(|c| c.widgets.locked ^= true),
+            DeskEv::Hide(kind) => self.set(move |c| c.widgets.get_mut(kind).enabled = false),
+            DeskEv::Reset(kind) => {
+                let d = smooth_core::widgets::Widgets::default();
+                let c = d.get(kind);
+                let (x, y, w, h) = (c.x, c.y, c.w, c.h);
+                self.set(move |cfg| {
+                    let t = cfg.widgets.get_mut(kind);
+                    (t.x, t.y, t.w, t.h) = (x, y, w, h);
+                });
+            }
+            DeskEv::NoteNav(d) => self.set(move |c| {
+                let n = c.widgets.notes_list.len().max(1) as i32;
+                c.widgets.note_index = (c.widgets.note_index as i32 + d).rem_euclid(n) as usize;
+            }),
+            DeskEv::AddNote => self.set(|c| {
+                if c.widgets.notes_list.len() < 12 {
+                    c.widgets.notes_list.push(smooth_core::widgets::Note::default());
+                    c.widgets.note_index = c.widgets.notes_list.len() - 1;
+                }
+            }),
+            DeskEv::NoteColor => self.set(|c| {
+                if c.widgets.notes_list.is_empty() {
+                    c.widgets.notes_list.push(smooth_core::widgets::Note::default());
+                }
+                let i = c.widgets.note_index.min(c.widgets.notes_list.len() - 1);
+                let cur = smooth_core::widgets::NOTE_COLORS.iter().position(|x| *x == c.widgets.notes_list[i].color).unwrap_or(0);
+                c.widgets.notes_list[i].color = smooth_core::widgets::NOTE_COLORS[(cur + 1) % smooth_core::widgets::NOTE_COLORS.len()].to_string();
+            }),
+            DeskEv::Volume(d) => {
+                let v = (self.st.sound.volume + d).clamp(0.0, 1.0);
+                self.st.sound.volume = v;
+                let _ = self.to.audio.send(smooth_platform::audio::Cmd::Volume(v));
+            }
             DeskEv::Refresh => {}
         }
         self.desk.sync(&self.st, &self.covered, self.visible);

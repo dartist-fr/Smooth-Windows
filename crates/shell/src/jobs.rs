@@ -528,6 +528,21 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
     });
 }
 
+/// Let the user choose a file or folder for a desktop widget.
+pub fn choose_widget(link: &Link, what: String) {
+    let link = link.clone();
+    thread("widget-pick", move || {
+        let picked = match what.as_str() {
+            "photo" => crate::pick::file(),
+            "folder" => crate::pick::folder(),
+            _ => crate::pick::any_file(),
+        };
+        if let Some(p) = picked {
+            link.send(Msg::ChosenIcon(format!("__widget_{what}"), p));
+        }
+    });
+}
+
 /// Let the user choose a picture for an app.
 pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();

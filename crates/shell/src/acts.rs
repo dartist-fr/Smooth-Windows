@@ -98,6 +98,9 @@ impl App {
                 }
             }
             Act::HideApp(id) => self.set(|c| c.bar.hidden_apps.push(id)),
+            Act::PickWidget(what) => {
+                jobs::choose_widget(&self.link, what);
+            }
             Act::ChooseIcon(id) => {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);

@@ -174,6 +174,38 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     débranché) revient en haut à gauche de l'écran principal au lieu
     de rester perdu. Test `lost_widgets_come_back_into_view` ajouté.
 
+## Build 0.6.0-sw.6
+
+19. **Effet verre des widgets** (`crates/shell/src/desk.rs`) : le fond des
+    widgets n'est plus une teinte plate mais le fond d'écran de l'écran
+    concerné, flouté et découpé à la place du widget, sous la teinte du
+    thème — le même principe que le mode verre « fond d'écran » de la
+    barre. Intensité du flou réglable (Réglages → Widgets de bureau →
+    Flou du verre, 0 = teinte plate). Le placement z-order de la sw.5
+    est inchangé. Limite : ce n'est pas le flou en direct du compositeur
+    (les fenêtres layered des widgets ne le permettent pas simplement) ;
+    une fenêtre posée derrière un widget ne transparaît donc pas, seul
+    le fond d'écran est flouté, rafraîchi quand il change.
+20. **Personnalisation par widget** : opacité, couleur d'accent et taille
+    du texte propres à chaque widget (en plus des réglages globaux),
+    alignement aimanté sur une grille de 24 px pendant le déplacement
+    (désactivable), menu clic droit par widget (verrouiller/déverrouiller,
+    masquer ce widget, réinitialiser place et taille), dispositions
+    prédéfinies (colonnes par défaut, colonne à gauche, coins, rangée en
+    haut) calculées sur l'écran principal.
+21. **Fonctions** : météo avec prévisions des jours suivants ; notes
+    multiples (12 max) navigables dans le widget, couleur par note
+    (l'ancienne note unique est migrée en première note, positions et
+    réglages conservés) ; horloge 12/24 h, secondes, décalage de fuseau ;
+    raccourcis avec icônes et sélecteur de fichier (le collage de chemin
+    reste possible) ; photo par sélecteur de fichier et diaporama depuis
+    un dossier (intervalle réglable) ; musique avec progression cliquable
+    (si le lecteur l'autorise), temps écoulé/total et volume −/+ ;
+    widget PC avec historique graphique processeur/mémoire.
+22. **Tests ajoutés** : style par widget et migration des notes depuis une
+    config sw.5, aimantation, dispositions, formats d'horloge, ligne de
+    prévision (`crates/core/src/widgets.rs`).
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

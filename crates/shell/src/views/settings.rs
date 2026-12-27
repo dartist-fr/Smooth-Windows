@@ -332,9 +332,61 @@ fn rows(l: &mut List, p: Page) {
                 l.switch(name, "", on, Act::Set(Rc::new(move |c| c.widgets.get_mut(kind).enabled = !on)));
             }
             l.toggle(tr("Lock positions"), tr("Widgets cannot be moved or resized"), cfg.widgets.locked, |c| c.widgets.locked ^= true);
+            l.toggle(tr("Snap to grid"), tr("Widgets line up while you drag them"), cfg.widgets.snap, |c| c.widgets.snap ^= true);
             if let Some(q) = l.row(tr("Opacity"), tr("How solid the widgets are"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.widgets.opacity - 0.35) / 0.65, None, tr("Opacity"), Slide::WidgetOpacity);
+            }
+            if let Some(q) = l.row(tr("Glass blur"), tr("How frosted the glass behind the widgets is"), 230.0) {
+                let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                l.ui.slider(r, cfg.widgets.glass_blur, None, tr("Glass blur"), Slide::WidgetBlur);
+            }
+            l.section(tr("Arrangement"));
+            for (label, preset) in [(tr("Default columns"), 0u8), (tr("Left column"), 1), (tr("Corners"), 2), (tr("Top row"), 3)] {
+                let (sw, sh) = smooth_platform::util::monitors().into_iter().find(|m| m.primary).map(|m| (m.w, m.h)).unwrap_or((1920, 1080));
+                l.button(label, "", tr("Apply"), Act::Set(Rc::new(move |c| {
+                    for (kind, x, y, w, h) in smooth_core::widgets::layout_preset(preset, sw, sh) {
+                        let t = c.widgets.get_mut(kind);
+                        (t.x, t.y, t.w, t.h) = (x, y, w, h);
+                    }
+                })));
+            }
+            l.section(tr("Each widget"));
+            for (kind, name) in [
+                (smooth_core::widgets::WidgetKind::Clock, tr("Clock and date")),
+                (smooth_core::widgets::WidgetKind::Weather, tr("Weather")),
+                (smooth_core::widgets::WidgetKind::Calendar, tr("Calendar")),
+                (smooth_core::widgets::WidgetKind::Notes, tr("Notes")),
+                (smooth_core::widgets::WidgetKind::Pc, tr("This PC")),
+                (smooth_core::widgets::WidgetKind::Music, tr("Music")),
+                (smooth_core::widgets::WidgetKind::Shortcuts, tr("Shortcuts")),
+                (smooth_core::widgets::WidgetKind::Photo, tr("Photo")),
+            ] {
+                let own = cfg.widgets.get(kind);
+                if let Some(q) = l.row(name, tr("Own opacity"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, (own.opacity.unwrap_or(cfg.widgets.opacity) - 0.35) / 0.65, None, name, Slide::WidgetOwnOpacity(kind));
+                }
+                if let Some(q) = l.row(name, tr("Text size"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, (own.text_scale - 0.8) / 0.6, None, name, Slide::WidgetTextScale(kind));
+                }
+                let tints: [(&str, &str); 6] = [(tr("Bar colour"), ""), ("Bleu", "#4f8ff7"), ("Violet", "#9a6cf5"), ("Rose", "#f56ca7"), ("Vert", "#4fc96f"), ("Orange", "#f58a4f")];
+                let items: Vec<(String, bool, Act)> = tints.iter().map(|(label, hex)| {
+                    let hex = hex.to_string();
+                    (label.to_string(), own.tint == hex, Act::Set(Rc::new(move |c: &mut Config| c.widgets.get_mut(kind).tint = hex.clone())) as Act)
+                }).collect();
+                l.choose(name, tr("Accent colour"), &items);
+            }
+            l.section(tr("Clock"));
+            l.pick(tr("Clock format"), "", picks!(cfg.widgets.clock_format, widgets.clock_format; tr("Like the bar") => 0u8, "24 h" => 1u8, "12 h" => 2u8));
+            l.toggle(tr("Show seconds"), "", cfg.widgets.clock_seconds, |c| c.widgets.clock_seconds ^= true);
+            {
+                let items: Vec<(String, bool, Act)> = [(tr("Local time"), None), ("UTC-5", Some(-300)), ("UTC", Some(0)), ("UTC+1", Some(60)), ("UTC+2", Some(120)), ("UTC+9", Some(540))]
+                    .into_iter()
+                    .map(|(label, off)| (label.to_string(), cfg.widgets.clock_tz_offset == off, Act::Set(Rc::new(move |c: &mut Config| c.widgets.clock_tz_offset = off)) as Act))
+                    .collect();
+                l.choose(tr("Time zone"), tr("Offset from your local time"), &items);
             }
             l.section(tr("Weather"));
             match &cfg.weather.town {
@@ -346,9 +398,14 @@ fn rows(l: &mut List, p: Page) {
                 let gone = path.clone();
                 l.button(&smooth_platform::util::file_stem(path), path, tr("Remove"), Act::Set(Rc::new(move |c| c.widgets.shortcut_paths.retain(|x| *x != gone))));
             }
+            l.button(tr("Add an app or a folder"), tr("Pick it with the file chooser"), tr("Choose"), Act::PickWidget("shortcut".into()));
             l.field(tr("Add an app or a folder"), tr("Paste its path, then Enter"), Field::WidgetShortcut, "C:\\…");
             l.section(tr("Photo"));
+            l.button(tr("Picture"), tr("Pick it with the file chooser"), tr("Choose"), Act::PickWidget("photo".into()));
             l.field(tr("Picture"), tr("Path of an image file, then Enter"), Field::WidgetPhoto, "C:\\…\\photo.jpg");
+            l.button(tr("Slideshow folder"), &cfg.widgets.photo_folder, tr("Choose"), Act::PickWidget("folder".into()));
+            l.toggle(tr("Slideshow"), tr("Cycle through the folder pictures"), cfg.widgets.photo_slideshow, |c| c.widgets.photo_slideshow ^= true);
+            l.pick(tr("Change picture"), "", picks!(cfg.widgets.photo_interval, widgets.photo_interval; "15 s" => 15u32, "1 min" => 60u32, "5 min" => 300u32, "15 min" => 900u32));
             if !cfg.widgets.photo_path.is_empty() {
                 l.button(tr("No picture"), "", tr("Remove"), Act::Set(Rc::new(|c| c.widgets.photo_path.clear())));
             }

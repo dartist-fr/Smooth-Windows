@@ -11,7 +11,7 @@ use smooth_core::config::Units;
 use smooth_core::date::{clock, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{capital, long_date, month_year, tr, weekday_short};
-use smooth_core::widgets::{bytes, month_cells, WidgetKind};
+use smooth_core::widgets::{bytes, clock_label, forecast_line, month_cells, parse_tint, snap, WidgetKind, NOTE_COLORS};
 use smooth_platform::image::{self, Pixels};
 use smooth_platform::media;
 use smooth_platform::util::{hwnd, id};
@@ -36,6 +36,16 @@ pub enum DeskEv {
     /// The notes text, after each change.
     Note(String),
     ToggleLock,
+    /// Hide this widget (right-click menu).
+    Hide(WidgetKind),
+    /// Back to its default place and size (right-click menu).
+    Reset(WidgetKind),
+    /// Show another note / add one / cycle its colour.
+    NoteNav(i32),
+    AddNote,
+    NoteColor,
+    /// Master volume change, -1..=1.
+    Volume(f32),
     /// Draw the widgets again (calendar month changed, notes edited, ...).
     Refresh,
 }
@@ -45,6 +55,12 @@ enum Btn {
     Media(media::Cmd),
     Open(String),
     Month(i32),
+    /// Progress bar: x, width, duration seconds.
+    SeekBar(i32, i32, f64),
+    Volume(f32),
+    NoteNav(i32),
+    AddNote,
+    NoteColor,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +91,12 @@ thread_local! {
     static NOTE_EDITING: RefCell<bool> = const { RefCell::new(false) };
     static CAL_OFFSET: RefCell<i32> = const { RefCell::new(0) };
     static PHOTO: RefCell<Option<(String, Option<Pixels>)>> = const { RefCell::new(None) };
+    static SNAP: RefCell<bool> = const { RefCell::new(true) };
+    static HISTORY: RefCell<VecDeque<(f32, f32)>> = const { RefCell::new(VecDeque::new()) };
+    static ICONS: RefCell<HashMap<String, Option<Pixels>>> = RefCell::new(HashMap::new());
+    /// Blurred wallpaper for the glass: monitor rect, blur bucket, picture.
+    static GLASS: RefCell<Option<((i32, i32, i32, i32), i32, std::time::Instant, Pixels)>> = const { RefCell::new(None) };
+    static FOLDER: RefCell<Option<(String, Vec<String>)>> = const { RefCell::new(None) };
 }
 
 fn push(e: DeskEv) {
@@ -124,6 +146,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 match act {
                     Some(Btn::Media(cmd)) => push(DeskEv::Media(cmd)),
                     Some(Btn::Open(path)) => push(DeskEv::Open(path)),
+                    Some(Btn::SeekBar(bx, bw, dur)) => {
+                        let frac = ((x - bx) as f64 / bw.max(1) as f64).clamp(0.0, 1.0);
+                        push(DeskEv::Media(media::Cmd::Seek(frac * dur)));
+                    }
+                    Some(Btn::Volume(d)) => push(DeskEv::Volume(d)),
+                    Some(Btn::NoteNav(d)) => push(DeskEv::NoteNav(d)),
+                    Some(Btn::AddNote) => push(DeskEv::AddNote),
+                    Some(Btn::NoteColor) => push(DeskEv::NoteColor),
                     Some(Btn::Month(by)) => {
                         CAL_OFFSET.with_borrow_mut(|v| *v = (*v + by).clamp(-120, 120));
                         push(DeskEv::Refresh);
@@ -146,7 +176,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                     moved = Some((s.kind, s.x, s.y, s.w, s.h));
                                 }
                             } else {
-                                let (nx, ny) = (p.x - d.dx, p.y - d.dy);
+                                let (mut nx, mut ny) = (p.x - d.dx, p.y - d.dy);
+                                if SNAP.with_borrow(|v| *v) {
+                                    nx = snap(nx, 24, 9);
+                                    ny = snap(ny, 24, 9);
+                                }
                                 if (nx, ny) != (s.x, s.y) {
                                     (s.x, s.y) = (nx, ny);
                                     d.moved = true;
@@ -170,7 +204,33 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     push(DeskEv::Moved(kind, x, y, w, h));
                 }
             }
-            WM_RBUTTONDOWN => push(DeskEv::ToggleLock),
+            WM_RBUTTONDOWN => {
+                let kind = WINS.with_borrow(|wins| wins.get(&me).map(|s| s.kind));
+                if let Some(kind) = kind {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let menu = CreatePopupMenu().unwrap_or_default();
+                    if !menu.is_invalid() {
+                        let locked = LOCKED.with_borrow(|v| *v);
+                        let item = |id: usize, label: &str| {
+                            let wide: Vec<u16> = label.encode_utf16().chain([0]).collect();
+                            let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(wide.as_ptr()));
+                        };
+                        item(1, if locked { tr("Unlock positions") } else { tr("Lock positions") });
+                        item(2, tr("Hide this widget"));
+                        item(3, tr("Reset place and size"));
+                        let _ = SetForegroundWindow(h);
+                        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), h, None).0;
+                        let _ = DestroyMenu(menu);
+                        match picked {
+                            1 => push(DeskEv::ToggleLock),
+                            2 => push(DeskEv::Hide(kind)),
+                            3 => push(DeskEv::Reset(kind)),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             WM_CAPTURECHANGED => {
                 WINS.with_borrow_mut(|wins| {
                     if let Some(s) = wins.get_mut(&me) {
@@ -351,8 +411,19 @@ impl Desk {
     pub fn sync(&mut self, st: &State, covered: &[isize], visible: bool) {
         let cfg = &st.cfg.widgets;
         LOCKED.with_borrow_mut(|v| *v = cfg.locked);
+        SNAP.with_borrow_mut(|v| *v = cfg.snap);
         if !NOTE_EDITING.with_borrow(|v| *v) {
-            NOTE.with_borrow_mut(|t| *t = cfg.note_text.clone());
+            let current = cfg.notes_list.get(cfg.note_index).map(|n| n.text.clone()).unwrap_or_else(|| cfg.note_text.clone());
+            NOTE.with_borrow_mut(|t| *t = current);
+        }
+        if cfg.pc.enabled {
+            let mem = if st.stats.mem_total > 0 { st.stats.mem_used as f32 / st.stats.mem_total as f32 } else { 0.0 };
+            HISTORY.with_borrow_mut(|hist| {
+                if hist.back().is_none_or(|last| (last.0 - st.stats.cpu).abs() > 0.001 || (last.1 - mem).abs() > 0.001) {
+                    hist.push_back((st.stats.cpu, mem));
+                    while hist.len() > 60 { hist.pop_front(); }
+                }
+            });
         }
         for kind in WidgetKind::ALL.iter().copied() {
             let want = cfg.get(kind);
@@ -534,6 +605,24 @@ impl Canvas {
             }
         }
     }
+    /// A small history graph: values 0..=1, oldest first.
+    fn spark(&self, values: &[f32], x: i32, y: i32, w: i32, h: i32, c: Color) {
+        if values.len() < 2 || w <= 4 || h <= 4 { return; }
+        let step = w as f32 / (values.len() - 1) as f32;
+        for (i, v) in values.iter().enumerate() {
+            let px = x + (i as f32 * step) as i32;
+            let py = y + h - (v.clamp(0.0, 1.0) * h as f32) as i32;
+            self.circle(px, py, 1, c);
+            if i > 0 {
+                let prev = values[i - 1];
+                let qx = x + ((i - 1) as f32 * step) as i32;
+                let qy = y + h - (prev.clamp(0.0, 1.0) * h as f32) as i32;
+                for t in 1..4 {
+                    self.circle(qx + (px - qx) * t / 4, qy + (py - qy) * t / 4, 1, c);
+                }
+            }
+        }
+    }
     /// A picture, cropped to fill the box.
     fn picture(&self, p: &Pixels, x: i32, y: i32, w: i32, h: i32) {
         if p.w == 0 || p.h == 0 || w <= 0 || h <= 0 {
@@ -621,8 +710,50 @@ fn title_of(kind: WidgetKind) -> &'static str {
     }
 }
 
+/// The blurred wallpaper behind a widget, cropped to its place: the same
+/// glass the bar uses in wallpaper mode, so the widget shows the desktop
+/// through frosted glass instead of a flat tint. Cached per monitor and
+/// blur strength, refreshed when the wallpaper changes.
+fn glass_pixels(st: &State, x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
+    let blur = st.cfg.widgets.glass_blur;
+    if blur <= 0.01 { return None; }
+    let mon = smooth_platform::util::monitors().into_iter().find(|m| x + w / 2 >= m.x && x + w / 2 < m.x + m.w && y + h / 2 >= m.y && y + h / 2 < m.y + m.h)?;
+    let rect = (mon.x, mon.y, mon.w, mon.h);
+    let bucket = (blur * 10.0).round() as i32;
+    let fresh = GLASS.with_borrow(|g| g.as_ref().is_some_and(|(r, b, at, _)| *r == rect && *b == bucket && at.elapsed() < std::time::Duration::from_secs(20)));
+    if !fresh {
+        let (sw, sh) = ((mon.w / 4).max(1) as u32, (mon.h / 4).max(1) as u32);
+        let mut pic = smooth_platform::wallpaper::pixels(&smooth_platform::wallpaper::current(mon.x + mon.w / 2, mon.y + mon.h / 2), sw, sh);
+        pic.blur((blur * 14.0).round().max(1.0) as usize);
+        GLASS.with_borrow_mut(|g| *g = Some((rect, bucket, std::time::Instant::now(), pic)));
+    }
+    GLASS.with_borrow(|g| {
+        let (_, _, _, pic) = g.as_ref()?;
+        // Crop the widget's share of the quarter-size picture, scaled back up.
+        let (kx, ky) = (pic.w as f32 / mon.w as f32, pic.h as f32 / mon.h as f32);
+        let (sx, sy) = (((x - mon.x) as f32 * kx) as i32, ((y - mon.y) as f32 * ky) as i32);
+        let (cw, ch) = (((w as f32 * kx) as i32).max(1), ((h as f32 * ky) as i32).max(1));
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in 0..h {
+            let py = (sy + row * ch / h.max(1)).clamp(0, pic.h as i32 - 1) as u32;
+            for col in 0..w {
+                let px = (sx + col * cw / w.max(1)).clamp(0, pic.w as i32 - 1) as u32;
+                let at = ((py * pic.w + px) * 4) as usize;
+                out.extend_from_slice(&pic.bgra[at..at + 4]);
+            }
+        }
+        Some(Pixels { w: w as u32, h: h as u32, bgra: out })
+    })
+}
+
 fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
-    let pal = &st.pal;
+    let cfg = st.cfg.widgets.get(kind);
+    // Per-widget tint recolours the accent; the palette itself is copied.
+    let mut pal_owned = st.pal;
+    if let Some((r, g, b)) = parse_tint(&cfg.tint) {
+        pal_owned.accent = Color { r, g, b, a: 1.0 };
+    }
+    let pal = &pal_owned;
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
@@ -647,17 +778,48 @@ fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
         };
         let old = SelectObject(dc, bmp.into());
         SetBkMode(dc, TRANSPARENT);
-        // The glass itself: the palette's solid colour, like the bar's fallback.
+        // The glass itself: blurred wallpaper under a tint, like the bar.
+        // A note's own colour tints the whole widget.
+        let (wx, wy) = WINS.with_borrow(|wins| wins.get(&handle).map(|s| (s.x, s.y)).unwrap_or((0, 0)));
+        let glass = if kind == WidgetKind::Photo { None } else { glass_pixels(st, wx, wy, w, h) };
         let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        let bg = pal.solid;
+        let note_tint = if kind == WidgetKind::Notes {
+            st.cfg.widgets.notes_list.get(st.cfg.widgets.note_index).and_then(|n| parse_tint(&n.color))
+        } else { None };
+        let bg = match note_tint {
+            Some((r, g, b)) => Color { r, g, b, a: 1.0 },
+            None => pal.solid,
+        };
         let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
-        for p in px.as_chunks_mut::<4>().0 {
-            *p = [bb, bgc, br, 255];
+        match &glass {
+            Some(g) if g.bgra.len() == px.len() => {
+                // Tint share grows with opacity; the rest is frosted desktop.
+                let t = 0.35 + 0.5 * cfg.opacity.unwrap_or(st.cfg.widgets.opacity).clamp(0.35, 1.0);
+                for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
+                    *p = [
+                        (src[0] as f32 * (1.0 - t) + bb as f32 * t) as u8,
+                        (src[1] as f32 * (1.0 - t) + bgc as f32 * t) as u8,
+                        (src[2] as f32 * (1.0 - t) + br as f32 * t) as u8,
+                        255,
+                    ];
+                }
+            }
+            _ => {
+                for p in px.as_chunks_mut::<4>().0 {
+                    *p = [bb, bgc, br, 255];
+                }
+            }
         }
-        let scale = (GetDpiForWindow(hwnd(handle)) as f32 / 96.0).clamp(0.75, 3.0);
+        let scale = ((GetDpiForWindow(hwnd(handle)) as f32 / 96.0).clamp(0.75, 3.0) * cfg.text_scale).clamp(0.6, 4.0);
         let cv = Canvas { dc, w, h, scale };
         let mut buttons: Vec<(i32, i32, i32, i32, Btn)> = vec![];
-        content(st, kind, &cv, &mut buttons);
+        // Soft shadow along the bottom and right edges, inside the window.
+        for i in 0..5 {
+            let shade = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+            let _ = shade;
+            cv.ring(i, i + 2, w - i * 2, h - i * 2 - 2, RADIUS, pal.line);
+        }
+        content(st, kind, &cv, &mut buttons, pal);
         cv.ring(0, 0, w, h, RADIUS, pal.rim);
         if !st.cfg.widgets.locked {
             // The resize grip, bottom right.
@@ -668,7 +830,7 @@ fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
             }
         }
         // Rounded corners and transparency, premultiplied for the compositor.
-        let alpha = (st.cfg.widgets.opacity.clamp(0.35, 1.0) * 255.0).round() as u32;
+        let alpha = (cfg.opacity.unwrap_or(st.cfg.widgets.opacity).clamp(0.35, 1.0) * 255.0).round() as u32;
         let r = RADIUS as f32;
         for y in 0..h {
             for x in 0..w {
@@ -705,8 +867,7 @@ fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
     }
 }
 
-fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i32, i32, i32, Btn)>) {
-    let pal = &st.pal;
+fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i32, i32, i32, Btn)>, pal: &smooth_core::color::Palette) {
     let s = cv.scale;
     let pad = (16.0 * s) as i32;
     let (w, h) = (cv.w, cv.h);
@@ -719,10 +880,13 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
     }
     match kind {
         WidgetKind::Clock => {
-            let secs = st.now.rem_euclid(86_400);
-            let big = clock(minutes(st.now), st.h24());
-            cv.text(&big, pad, pad, inner, (h as f32 * 0.52) as i32, 44.0, 600, pal.text, 0);
-            let date = capital(&long_date(Date::of(st.now)));
+            let wcfg = &st.cfg.widgets;
+            let shifted = st.now + wcfg.clock_tz_offset.unwrap_or(0) as i64 * 60;
+            let secs = shifted.rem_euclid(86_400);
+            let format = if wcfg.clock_format == 0 { if st.h24() { 1 } else { 2 } } else { wcfg.clock_format };
+            let big = clock_label(secs, format, wcfg.clock_seconds);
+            cv.text(&big, pad, pad, inner, (h as f32 * 0.52) as i32, if wcfg.clock_seconds { 36.0 } else { 44.0 }, 600, pal.text, 0);
+            let date = capital(&long_date(Date::of(shifted)));
             cv.text(&date, pad, h - pad - (34.0 * s) as i32, inner, (22.0 * s) as i32, 14.0, 400, pal.dim, 0);
             // Seconds as a thin progress line.
             let y = h - pad - (6.0 * s) as i32;
@@ -745,6 +909,17 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
                 if let Some(day) = wth.days.first() {
                     let line = format!("{} {} / {} · {} {}%", tr("Today"), degrees(st, day.1), degrees(st, day.2), tr("rain"), wth.hours.first().map_or(0, |x| x.3.round() as i32));
                     cv.text(&line, pad, top + (78.0 * s) as i32, inner, (20.0 * s) as i32, 12.5, 400, pal.faint, 0);
+                }
+                // The coming days, as far as they fit.
+                let mut fy = top + (102.0 * s) as i32;
+                for day in wth.days.iter().skip(1).take(4) {
+                    if fy + (18.0 * s) as i32 > h - pad { break; }
+                    let name: String = weekday_short(day.0.weekday()).chars().take(3).collect();
+                    let low = if st.cfg.weather.units == Units::Fahrenheit { day.1 * 1.8 + 32.0 } else { day.1 };
+                    let high = if st.cfg.weather.units == Units::Fahrenheit { day.2 * 1.8 + 32.0 } else { day.2 };
+                    cv.text_font(sky_glyph(day.3, true), pad, fy, (22.0 * s) as i32, (18.0 * s) as i32, 12.0, 400, pal.text, 0, "Segoe UI Emoji");
+                    cv.text(&forecast_line(&capital(&name), low.round() as i32, high.round() as i32), pad + (26.0 * s) as i32, fy, inner - (26.0 * s) as i32, (18.0 * s) as i32, 12.0, 400, pal.dim, 0);
+                    fy += (20.0 * s) as i32;
                 }
             }
         },
@@ -788,6 +963,18 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
             }
         }
         WidgetKind::Notes => {
+            let count = st.cfg.widgets.notes_list.len().max(1);
+            let index = st.cfg.widgets.note_index.min(count - 1);
+            let label = format!("{} / {}", index + 1, count);
+            cv.text(&label, w - pad - (150.0 * s) as i32, pad - (4.0 * s) as i32, (54.0 * s) as i32, (18.0 * s) as i32, 11.0, 600, pal.faint, 2);
+            for (i, (glyph, btn)) in [("‹", Btn::NoteNav(-1)), ("›", Btn::NoteNav(1)), ("+", Btn::AddNote), ("●", Btn::NoteColor)].into_iter().enumerate() {
+                let bx = w - pad - ((3 - i) as f32 * 24.0 * s) as i32 - (20.0 * s) as i32;
+                let bw = (20.0 * s) as i32;
+                cv.fill(bx, pad - (4.0 * s) as i32, bw, (18.0 * s) as i32, (6.0 * s) as i32, pal.card);
+                cv.text(glyph, bx, pad - (6.0 * s) as i32, bw, (20.0 * s) as i32, 12.0, 600, pal.text, 1);
+                buttons.push((bx, pad - (4.0 * s) as i32, bw, (18.0 * s) as i32, btn));
+            }
+            let _ = NOTE_COLORS;
             let text = NOTE.with_borrow(|t| t.clone());
             let editing = NOTE_EDITING.with_borrow(|v| *v);
             if text.is_empty() {
@@ -822,6 +1009,14 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
                     cv.text(tr("No battery"), pad, y, inner, (20.0 * s) as i32, 12.0, 400, pal.faint, 0);
                 }
             }
+            // CPU and memory history, oldest to newest.
+            let hist: Vec<(f32, f32)> = HISTORY.with_borrow(|hist| hist.iter().copied().collect());
+            let gy = y + row + (2.0 * s) as i32;
+            if gy + (24.0 * s) as i32 <= h - pad && hist.len() >= 2 {
+                cv.fill(pad, gy, inner, (24.0 * s) as i32, (7.0 * s) as i32, pal.card);
+                cv.spark(&hist.iter().map(|v| v.0).collect::<Vec<_>>(), pad + 6, gy + 3, inner - 12, (24.0 * s) as i32 - 6, pal.accent);
+                cv.spark(&hist.iter().map(|v| v.1).collect::<Vec<_>>(), pad + 6, gy + 3, inner - 12, (24.0 * s) as i32 - 6, pal.dim);
+            }
         }
         WidgetKind::Music => match &st.track {
             None => {
@@ -840,6 +1035,11 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
                     let y = top + (54.0 * s) as i32;
                     cv.fill(pad, y, inner, (4.0 * s).max(3.0) as i32, 2, pal.track);
                     cv.fill(pad, y, (inner as f32 * (track.now() / track.duration) as f32) as i32, (4.0 * s).max(3.0) as i32, 2, pal.accent);
+                    let fmt = |v: f64| format!("{}:{:02}", (v / 60.0) as i32, (v % 60.0) as i32);
+                    cv.text(&format!("{} / {}", fmt(track.now()), fmt(track.duration)), pad, y + (6.0 * s) as i32, inner, (16.0 * s) as i32, 11.0, 400, pal.faint, 2);
+                    if track.can_seek {
+                        buttons.push((pad, y - (6.0 * s) as i32, inner, (16.0 * s) as i32, Btn::SeekBar(pad, inner, track.duration)));
+                    }
                 }
                 let by = h - pad - (36.0 * s) as i32;
                 let bw = (44.0 * s) as i32;
@@ -860,6 +1060,12 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
                         buttons.push((bx, by, bw, (36.0 * s) as i32, Btn::Media(cmd)));
                     }
                 }
+                for (glyph, delta, bx) in [("−", -0.1f32, pad), ("+", 0.1f32, w - pad - (32.0 * s) as i32)] {
+                    let bw2 = (32.0 * s) as i32;
+                    cv.fill(bx, by, bw2, (36.0 * s) as i32, (10.0 * s) as i32, pal.card);
+                    cv.text(glyph, bx, by, bw2, (36.0 * s) as i32, 16.0, 600, pal.text, 1);
+                    buttons.push((bx, by, bw2, (36.0 * s) as i32, Btn::Volume(delta)));
+                }
             }
         },
         WidgetKind::Shortcuts => {
@@ -875,14 +1081,41 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
                     }
                     cv.fill(pad, y, inner, row - (6.0 * s) as i32, (9.0 * s) as i32, pal.card);
                     let name = smooth_platform::util::file_stem(path);
-                    cv.text(&format!("▸ {name}"), pad + (12.0 * s) as i32, y, inner - (24.0 * s) as i32, row - (6.0 * s) as i32, 13.0, 500, pal.text, 0);
+                    let icon = ICONS.with_borrow_mut(|cache| cache.entry(path.clone()).or_insert_with(|| smooth_platform::apps::icon(path, 32)).clone());
+                    let mut tx = pad + (12.0 * s) as i32;
+                    if let Some(icon) = &icon {
+                        let size = (20.0 * s) as i32;
+                        cv.picture(icon, tx, y + ((row - (6.0 * s) as i32 - size) / 2), size, size);
+                        tx += size + (8.0 * s) as i32;
+                    }
+                    cv.text(&name, tx, y, w - pad - tx - (8.0 * s) as i32, row - (6.0 * s) as i32, 13.0, 500, pal.text, 0);
                     buttons.push((pad, y, inner, row - (6.0 * s) as i32, Btn::Open(path.clone())));
                     y += row;
                 }
             }
         }
         WidgetKind::Photo => {
-            let path = st.cfg.widgets.photo_path.clone();
+            let path = if st.cfg.widgets.photo_slideshow && !st.cfg.widgets.photo_folder.is_empty() {
+                let folder = st.cfg.widgets.photo_folder.clone();
+                let files = FOLDER.with_borrow_mut(|cache| {
+                    if cache.as_ref().is_none_or(|(f, _)| *f != folder) {
+                        let mut list: Vec<String> = std::fs::read_dir(&folder)
+                            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "webp", "bmp"].iter().any(|x| e.eq_ignore_ascii_case(x)))).map(|p| p.to_string_lossy().into_owned()).collect())
+                            .unwrap_or_default();
+                        list.sort();
+                        *cache = Some((folder.clone(), list));
+                    }
+                    cache.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+                });
+                if files.is_empty() {
+                    st.cfg.widgets.photo_path.clone()
+                } else {
+                    let step = (st.now / st.cfg.widgets.photo_interval.max(5) as i64).rem_euclid(files.len() as i64);
+                    files[step as usize].clone()
+                }
+            } else {
+                st.cfg.widgets.photo_path.clone()
+            };
             if path.is_empty() {
                 cv.text(&title_of(kind).to_uppercase(), pad, pad - (4.0 * s) as i32, inner, (18.0 * s) as i32, 10.5, 700, pal.faint, 0);
                 cv.para(tr("Choose a picture in Settings → Widgets."), pad, pad + (22.0 * s) as i32, inner, h - pad * 2 - (22.0 * s) as i32, 13.0, pal.dim);

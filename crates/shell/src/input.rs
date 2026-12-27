@@ -552,6 +552,9 @@ impl App {
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
             Slide::WidgetOpacity => self.set(|c| c.widgets.opacity = 0.35 + 0.65 * v),
+            Slide::WidgetBlur => self.set(|c| c.widgets.glass_blur = v),
+            Slide::WidgetOwnOpacity(kind) => self.set(move |c| c.widgets.get_mut(*kind).opacity = Some(0.35 + 0.65 * v)),
+            Slide::WidgetTextScale(kind) => self.set(move |c| c.widgets.get_mut(*kind).text_scale = 0.8 + 0.6 * v),
         }
     }
     fn slide_end(&mut self, s: &Slide) {

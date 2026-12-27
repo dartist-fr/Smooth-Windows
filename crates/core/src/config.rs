@@ -742,6 +742,8 @@ mod tests {
         c.widgets.clock.x = 400;
         c.widgets.notes.enabled = false;
         c.widgets.note_text = "Courses\nLait".into();
+        // The single note is migrated into the notes list on load.
+        c.widgets.notes_list = vec![crate::widgets::Note { text: "Courses\nLait".into(), color: String::new() }];
         c.widgets.shortcut_paths = vec!["C:\\Jeux".into()];
         c.widgets.photo_path = "C:\\Images\\chat.jpg".into();
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

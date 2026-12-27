@@ -136,6 +136,9 @@ pub enum Slide {
     IconSize,
     /// Smooth Windows build: how solid the desktop widgets are.
     WidgetOpacity,
+    WidgetBlur,
+    WidgetOwnOpacity(smooth_core::widgets::WidgetKind),
+    WidgetTextScale(smooth_core::widgets::WidgetKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +179,8 @@ pub enum Act {
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
+    /// Smooth Windows build: pick a file/folder for a widget ("shortcut"/"photo"/"folder").
+    PickWidget(String),
     ResetIcon(String),
     CloseApp(String),
     EndTask(String),
