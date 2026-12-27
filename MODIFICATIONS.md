@@ -159,6 +159,21 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     `bar_away`, grille du calendrier, formatages de tailles
     (`crates/core/src/widgets.rs`, `config.rs`).
 
+## Build 0.6.0-sw.5
+
+17. **Correctif widgets invisibles** (`crates/shell/src/desk.rs`) : en
+    sw.4, les widgets étaient renvoyés en bas de pile (`HWND_BOTTOM`) à
+    chaque repaint, ce qui les plaçait derrière le bureau
+    (Progman/WorkerW), donc derrière le fond d'écran : activés dans les
+    Réglages, mais invisibles sur un PC réel. Ils sont maintenant
+    placés juste sous la fenêtre d'application au premier plan, et
+    leur ordre n'est pas touché quand le bureau est au premier plan :
+    visibles sur le fond d'écran, derrière les fenêtres normales.
+18. **Garde-fou positions** (`crates/core/src/widgets.rs`) : un widget
+    dont la position enregistrée ne touche plus aucun écran (moniteur
+    débranché) revient en haut à gauche de l'écran principal au lieu
+    de rester perdu. Test `lost_widgets_come_back_into_view` ajouté.
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

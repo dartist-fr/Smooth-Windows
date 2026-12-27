@@ -161,6 +161,20 @@ impl Widgets {
     }
 }
 
+
+/// A widget position that can actually be seen: unchanged while any part of
+/// it lies inside `view` (left, top, right, bottom of the virtual screen),
+/// otherwise the `fallback` spot. Guards against a saved position on a
+/// monitor that is no longer there.
+pub fn bring_into_view(x: i32, y: i32, w: i32, h: i32, view: (i32, i32, i32, i32), fallback: (i32, i32)) -> (i32, i32) {
+    let (l, t, r, b) = view;
+    if x + w > l && x < r && y + h > t && y < b {
+        (x, y)
+    } else {
+        fallback
+    }
+}
+
 /// Whether the bar leaves: hidden by hand, covered by something full screen
 /// (only while that setting is on), set to always hide, or reached by a
 /// window. The manual state is separate, so the end of a full-screen video
@@ -209,6 +223,18 @@ pub fn percent(part: u64, whole: u64) -> u32 {
 mod tests {
     use super::*;
     #[test]
+    
+    #[test]
+    fn lost_widgets_come_back_into_view() {
+        let view = (0, 0, 1920, 1080);
+        assert_eq!(bring_into_view(24, 24, 260, 130, view, (24, 24)), (24, 24));
+        // Partly off the edge is still reachable.
+        assert_eq!(bring_into_view(-200, 1000, 260, 130, view, (24, 24)), (-200, 1000));
+        // Fully on a monitor that is gone: back to the fallback spot.
+        assert_eq!(bring_into_view(4000, 300, 260, 130, view, (24, 24)), (24, 24));
+        assert_eq!(bring_into_view(100, -900, 260, 130, view, (316, 24)), (316, 24));
+    }
+
     fn defaults_are_shown_apart_and_repair_clamps() {
         let mut w = Widgets::default();
         assert!(w.any_enabled() && !w.locked);

@@ -1,7 +1,7 @@
 //! Smooth Windows build: desktop widgets.
 //!
 //! Each widget is its own small layered window sitting on the desktop, behind
-//! normal windows, drawn in the same glass colours as the bar. They can be
+//! the foreground window but in front of the wallpaper (see `place`), drawn in the same glass colours as the bar. They can be
 //! dragged and resized with the mouse; where they are is kept in the config.
 //! A right click locks or unlocks them. The window procedure only writes down
 //! what happened, like `win.rs`; the program reads it later.
@@ -157,7 +157,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                 });
                 if let Some((_, nx, ny, nw, nh)) = moved {
-                    let _ = SetWindowPos(h, Some(HWND_BOTTOM), nx, ny, nw, nh, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                    place(h, nx, ny, nw, nh, false);
                     push(DeskEv::Refresh);
                 }
             }
@@ -229,6 +229,63 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         LRESULT(0)
     }
+}
+
+
+/// Place a widget on the desktop: behind the foreground app window, but
+/// never behind the desktop itself. `HWND_BOTTOM` (sw.4) put the widgets
+/// under Progman/WorkerW, i.e. behind the wallpaper, so they were invisible
+/// even though they existed and were enabled. Instead: when a normal app
+/// window is in front, slot the widget directly below it; when the desktop
+/// (or one of our own windows) is in front, leave the z-order alone, which
+/// keeps the widget above the wallpaper and the icons, like Rainmeter.
+unsafe fn place(h: HWND, x: i32, y: i32, w: i32, hgt: i32, show: bool) {
+    unsafe {
+        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if show {
+            flags |= SWP_SHOWWINDOW;
+        }
+        let fg = GetForegroundWindow();
+        let mut below = None;
+        if !fg.is_invalid() && fg != h && IsWindowVisible(fg).as_bool() {
+            let mut pid = 0;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(fg, &mut name) as usize;
+            let class = String::from_utf16_lossy(&name[..n]);
+            let shell = matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
+            if !shell && pid != windows::Win32::System::Threading::GetCurrentProcessId() {
+                below = Some(fg);
+            }
+        }
+        match below {
+            Some(fg) => {
+                let _ = SetWindowPos(h, Some(fg), x, y, w, hgt, flags);
+            }
+            None => {
+                let _ = SetWindowPos(h, None, x, y, w, hgt, flags | SWP_NOZORDER);
+            }
+        }
+    }
+}
+
+/// Keep a widget reachable: if its saved rectangle touches no part of the
+/// virtual screen (monitor unplugged, config edited by hand), bring it back
+/// to the top-left of the primary screen instead of leaving it lost.
+fn reachable(kind: WidgetKind, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    if vw <= 0 || vh <= 0 {
+        return (x, y);
+    }
+    let i = WidgetKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as i32;
+    smooth_core::widgets::bring_into_view(x, y, w, h, (vx, vy, vx + vw, vy + vh), (24 + (i % 3) * 292, 24 + (i / 3) * 220))
 }
 
 pub struct Desk {
@@ -323,8 +380,9 @@ impl Desk {
                 s.shown = true;
                 (s.x, s.y, s.w, s.h)
             });
+            let (x, y) = reachable(kind, x, y, w, h);
             unsafe {
-                let _ = SetWindowPos(hwnd(handle), Some(HWND_BOTTOM), x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+                place(hwnd(handle), x, y, w, h, true);
             }
             draw(st, kind, handle, w, h);
         }
