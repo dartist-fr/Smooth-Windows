@@ -1,0 +1,217 @@
+name: Build Smooth Windows 0.6.0-sw.6 (MSVC)
+
+# Compiles the executable in MSVC on Windows, like the official build,
+# checks that --version really prints, and only then creates the
+# v0.6.0-sw.6 release (if it does not exist yet). Creating a release
+# and its tag does not push to main, so this cannot retrigger itself;
+# later pushes to main find the release already there and stop early.
+
+"on":
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-0.6.0-sw.6
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: v0.6.0-sw.6
+      EXPECTED_VERSION: Smooth 0.6.0-sw.6
+      EXE_NAME: Smooth-Windows-0_6_0-6.exe
+      ZIP_NAME: Smooth-Windows-0_6_0-6-source.zip
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Stop early if the release already exists
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view $env:RELEASE_TAG --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $env:RELEASE_TAG already exists; nothing to do."
+            "exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Host "Release $env:RELEASE_TAG does not exist yet; building."
+            "exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+          exit 0
+
+      - name: Install Rust stable (MSVC)
+        if: steps.check.outputs.exists != 'true'
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed" }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "rustup default failed" }
+          $info = rustc -vV | Out-String
+          Write-Host $info
+          if ($info -notmatch 'host:\s*x86_64-pc-windows-msvc') {
+            throw "Rust host is not x86_64-pc-windows-msvc; refusing to build."
+          }
+          cargo --version
+
+      - name: Build (MSVC, release)
+        if: steps.check.outputs.exists != 'true'
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo build --release --locked -p smooth-shell
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'target\release\smooth.exe')) {
+            throw "target\release\smooth.exe was not produced"
+          }
+          Get-Item 'target\release\smooth.exe' | Format-List Name, Length
+
+      - name: Decisive test - smooth.exe --version
+        if: steps.check.outputs.exists != 'true'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target\release\smooth.exe').Path
+          $outFile = Join-Path $env:RUNNER_TEMP 'version-out.txt'
+          $errFile = Join-Path $env:RUNNER_TEMP 'version-err.txt'
+          $proc = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $code = $proc.ExitCode
+          $out = ''
+          if (Test-Path $outFile) { $out = (Get-Content $outFile -Raw -ErrorAction SilentlyContinue) }
+          if ($null -eq $out) { $out = '' }
+          $out = $out.Trim()
+          Write-Host "Exit code: $code"
+          Write-Host "Captured output: [$out]"
+          if ($code -ne 0) {
+            throw "smooth.exe --version exited with code $code (a pre-main crash would show up here)."
+          }
+          if ($out -ne $env:EXPECTED_VERSION) {
+            # The executable is a GUI-subsystem program; if the redirected
+            # capture came back empty, try capturing through a pipe instead.
+            $piped = (& $exe --version 2>&1 | Out-String).Trim()
+            Write-Host "Pipe capture: [$piped]"
+            $out = $piped
+          }
+          if ($out -ne $env:EXPECTED_VERSION) {
+            throw "Expected exactly [$env:EXPECTED_VERSION], got [$out]. No release will be created."
+          }
+          Write-Host "Version test passed: $out"
+
+      - name: Package executable and source, create the release
+        if: steps.check.outputs.exists != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exePath = Join-Path $env:RUNNER_TEMP $env:EXE_NAME
+          $zipPath = Join-Path $env:RUNNER_TEMP $env:ZIP_NAME
+          Copy-Item 'target\release\smooth.exe' $exePath -Force
+          # Source zip = the exact tracked tree that was compiled
+          # (LICENSE and MODIFICATIONS.md included, no .git, no target).
+          git archive --format=zip -o $zipPath HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
+
+          $exeHash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeSize = (Get-Item $exePath).Length
+          $zipSize = (Get-Item $zipPath).Length
+          Write-Host "$env:EXE_NAME  $exeSize bytes  SHA-256 $exeHash"
+          Write-Host "$env:ZIP_NAME  $zipSize bytes  SHA-256 $zipHash"
+
+          # Release notes as an array of single-quoted lines joined by
+          # newlines. No here-string: its closing terminator must sit
+          # at column 0, which YAML indentation breaks (run 52083993998).
+          $notesLines = @(
+            '# Smooth Windows 0.6.0-sw.6',
+            '',
+            'Version Smooth Windows, basée sur [Smooth de fursonek](https://github.com/fursonek/smooth)',
+            '0.6.0 (GPL-3.0), avec les fonctions sensibles coupées par défaut et une',
+            'sortie de secours pour repasser à Windows normal en un geste.',
+            '',
+            '## Nouveautés de cette version : les widgets passent au niveau supérieur',
+            '',
+            '- **Effet verre** : le fond des widgets est maintenant le fond d''écran',
+            '  flouté sous la teinte du thème, comme le verre de la barre, au lieu',
+            '  d''une teinte plate. Intensité du flou réglable dans',
+            '  Réglages → Widgets de bureau → Flou du verre.',
+            '- **Personnalisation par widget** : opacité, couleur d''accent et taille',
+            '  du texte propres à chacun, alignement aimanté pendant le déplacement,',
+            '  menu clic droit (verrouiller, masquer ce widget, réinitialiser place',
+            '  et taille), dispositions prédéfinies (colonnes, colonne à gauche,',
+            '  coins, rangée en haut).',
+            '- **Météo** : prévisions des jours suivants dans le widget.',
+            '- **Notes multiples** en couleur, navigables dans le widget ; l''ancienne',
+            '  note unique est conservée comme première note.',
+            '- **Horloge** : format 12/24 h, secondes, décalage de fuseau horaire.',
+            '- **Raccourcis** avec icônes et sélecteur de fichier ; **photo** par',
+            '  sélecteur de fichier et diaporama depuis un dossier.',
+            '- **Musique** : progression cliquable, temps écoulé/total, volume −/+.',
+            '- **État du PC** : historique graphique processeur et mémoire.',
+            '- Les positions et réglages des versions précédentes sont conservés.',
+            '',
+            'Compilation MSVC sous Windows (GitHub Actions, windows-latest), comme',
+            'la version officielle ; le workflow a vérifié que `smooth.exe --version`',
+            'affiche exactement `Smooth 0.6.0-sw.6` avant de créer cette release.',
+            'Ne pas utiliser les anciennes builds 0.6.0-sw.1 et sw.2 (compilées en',
+            'GNU, elles plantaient avant de démarrer).',
+            '',
+            '## Fichiers',
+            '',
+            '- `Smooth-Windows-0_6_0-6.exe` — exécutable Windows 64 bits, __EXE_SIZE__ octets',
+            '  SHA-256 : `__EXE_HASH__`',
+            '- `Smooth-Windows-0_6_0-6-source.zip` — code source complet, __ZIP_SIZE__ octets',
+            '  SHA-256 : `__ZIP_HASH__`',
+            '',
+            'Vérifier avant de lancer, dans PowerShell :',
+            '',
+            '```powershell',
+            'Get-FileHash .\Smooth-Windows-0_6_0-6.exe -Algorithm SHA256',
+            '```',
+            '',
+            '## Par rapport à la version officielle 0.6.0',
+            '',
+            '- **Widgets de bureau** : horloge et date, météo (Open-Meteo),',
+            '  calendrier, notes, état du PC, musique, raccourcis, photo ;',
+            '  déplaçables, redimensionnables, derrière les fenêtres, masqués en',
+            '  plein écran si le réglage est actif.',
+            '- **Sortie de secours** : onglet Réglages « Secours / Retour à Windows »',
+            '  et raccourcis clavier modifiables **Ctrl+Alt+W** (retour Windows) et',
+            '  **Ctrl+Alt+B** (masquer/afficher la barre).',
+            '- **Coupées par défaut** (réactivables dans les Réglages) : historique du',
+            '  presse-papiers, notifications et codes de connexion, limites IA,',
+            '  vérification automatique des mises à jour, démarrage avec Windows.',
+            '- Liste exacte des modifications : `MODIFICATIONS.md` dans le dépôt et',
+            '  dans le zip source.',
+            '',
+            '## Avertissements',
+            '',
+            '- Premier lancement en mode essai',
+            '  `.\Smooth-Windows-0_6_0-6.exe --try` (barre Windows visible, aucune touche',
+            '  prise, rien d''installé).',
+            '- Exécutable non signé : Defender/SmartScreen peut avertir, comme pour la',
+            '  version officielle. Vérifier le hash ci-dessus.',
+            '- Ne pas activer les mises à jour automatiques : elles remplaceraient',
+            '  cette version par la version officielle, sans les coupures ni le secours.'
+          )
+          $notes = $notesLines -join "`n"
+          $notes = $notes.Replace('__EXE_SIZE__', "$exeSize").Replace('__EXE_HASH__', $exeHash).Replace('__ZIP_SIZE__', "$zipSize").Replace('__ZIP_HASH__', $zipHash)
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+
+          # Re-check right before creating, in case another run got there first.
+          gh release view $env:RELEASE_TAG --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $env:RELEASE_TAG already exists; not creating a duplicate."
+            exit 0
+          }
+          gh release create $env:RELEASE_TAG $exePath $zipPath --title 'Smooth Windows 0.6.0-sw.6' --notes-file $notesPath --target $env:GITHUB_SHA --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          Write-Host "Release $env:RELEASE_TAG created."
