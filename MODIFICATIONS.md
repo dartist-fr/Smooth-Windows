@@ -86,10 +86,37 @@ comparaison amont toujours sur `0.6.0`). Ajouts, tous dans le code existant :
    (`config.rs`) et correspondance exacte/capture dans la machine à états
    du hook (`keys.rs`).
 
+## Build 0.6.0-sw.3 (correctif MSVC)
+
+Mêmes coupures par défaut et même sortie de secours que la sw.2,
+conservées intégralement. Version affichée `0.6.0-sw.3` (`--version`,
+Réglages → À propos, comparaison amont toujours sur `0.6.0`).
+Aucun changement fonctionnel par rapport à la sw.2 : seul le mode de
+compilation change.
+
+10. **Crash des builds GNU corrigé** : les builds sw.1 et sw.2,
+    cross-compilées depuis Linux avec la cible GNU
+    (`x86_64-pc-windows-gnu`), plantaient avant même `main`
+    (exception `0xC0000005`) et ne démarraient pas du tout sur
+    Windows. Ne pas les utiliser. La sw.3 est compilée sous Windows
+    avec la cible MSVC (`x86_64-pc-windows-msvc`), comme la version
+    officielle de fursonek.
+11. **Workflow de build** (`.github/workflows/build.yml`, nouveau,
+    propre à ce dépôt ; les workflows du projet d'origine ne sont pas
+    repris) : à chaque push sur `main`, compilation MSVC sur
+    `windows-latest` (`cargo build --release --locked -p smooth-shell`),
+    puis test décisif `smooth.exe --version`, qui doit afficher
+    exactement `Smooth 0.6.0-sw.3` — sinon le workflow échoue et
+    aucune release n'est créée. Si le test passe et que la release
+    `v0.6.0-sw.3` n'existe pas encore, le workflow la crée avec
+    l'exécutable `Smooth-Windows-0_6_0-3.exe`, le zip source complet
+    et leurs SHA-256 dans les notes. Aucune annonce externe.
+
 ## Compilation
 
-Compilé depuis Linux en cross-compilation Rust :
-`cargo build --release --locked -p smooth-shell --target x86_64-pc-windows-gnu`
-(rustc 1.101.0, mingw-w64). L'exécutable officiel est compilé sous Windows
-avec la cible MSVC ; celui-ci utilise la cible GNU, ce qui peut donner des
-différences mineures (taille, avertissements Defender/SmartScreen).
+Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :
+`cargo build --release --locked -p smooth-shell` avec la toolchain
+Rust stable `x86_64-pc-windows-msvc`, comme l'exécutable officiel.
+La cross-compilation GNU depuis Linux utilisée pour les sw.1/sw.2
+produisait un exécutable qui plantait avant `main` (`0xC0000005`) :
+ne pas l'utiliser pour distribuer cette version.
