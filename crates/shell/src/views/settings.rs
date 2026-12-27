@@ -22,6 +22,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
         Page::Home => (g::HOME, tr("Home panel")),
+        Page::Widgets => (g::PICTURE, tr("Desktop widgets")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
@@ -268,6 +269,12 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            l.toggle(
+                tr("Hide in full screen"),
+                tr("The bar and the desktop widgets leave while a game or a video covers the screen"),
+                cfg.bar.hide_fullscreen,
+                |c| c.bar.hide_fullscreen ^= true,
+            );
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
@@ -305,6 +312,46 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
+        }
+
+        Page::Widgets => {
+            // Smooth Windows build: the desktop widgets.
+            l.section(tr("On the desktop"));
+            l.note(tr("Drag a widget to move it, drag its bottom-right corner to resize it, right-click one to lock them all. They sit behind your windows and follow the look of the bar."));
+            for (kind, name) in [
+                (smooth_core::widgets::WidgetKind::Clock, tr("Clock and date")),
+                (smooth_core::widgets::WidgetKind::Weather, tr("Weather")),
+                (smooth_core::widgets::WidgetKind::Calendar, tr("Calendar")),
+                (smooth_core::widgets::WidgetKind::Notes, tr("Notes")),
+                (smooth_core::widgets::WidgetKind::Pc, tr("This PC")),
+                (smooth_core::widgets::WidgetKind::Music, tr("Music")),
+                (smooth_core::widgets::WidgetKind::Shortcuts, tr("Shortcuts")),
+                (smooth_core::widgets::WidgetKind::Photo, tr("Photo")),
+            ] {
+                let on = cfg.widgets.get(kind).enabled;
+                l.switch(name, "", on, Act::Set(Rc::new(move |c| c.widgets.get_mut(kind).enabled = !on)));
+            }
+            l.toggle(tr("Lock positions"), tr("Widgets cannot be moved or resized"), cfg.widgets.locked, |c| c.widgets.locked ^= true);
+            if let Some(q) = l.row(tr("Opacity"), tr("How solid the widgets are"), 230.0) {
+                let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                l.ui.slider(r, (cfg.widgets.opacity - 0.35) / 0.65, None, tr("Opacity"), Slide::WidgetOpacity);
+            }
+            l.section(tr("Weather"));
+            match &cfg.weather.town {
+                Some(t) => l.button(&t.name, tr("Weather comes from Open-Meteo"), tr("Change"), Act::Open(What::Settings(Page::Feeds))),
+                None => l.button(tr("No town yet"), tr("Choose one and the weather widget will fill in"), tr("Choose"), Act::Open(What::Settings(Page::Feeds))),
+            }
+            l.section(tr("Shortcuts"));
+            for path in &cfg.widgets.shortcut_paths {
+                let gone = path.clone();
+                l.button(&smooth_platform::util::file_stem(path), path, tr("Remove"), Act::Set(Rc::new(move |c| c.widgets.shortcut_paths.retain(|x| *x != gone))));
+            }
+            l.field(tr("Add an app or a folder"), tr("Paste its path, then Enter"), Field::WidgetShortcut, "C:\\…");
+            l.section(tr("Photo"));
+            l.field(tr("Picture"), tr("Path of an image file, then Enter"), Field::WidgetPhoto, "C:\\…\\photo.jpg");
+            if !cfg.widgets.photo_path.is_empty() {
+                l.button(tr("No picture"), "", tr("Remove"), Act::Set(Rc::new(|c| c.widgets.photo_path.clear())));
+            }
         }
         Page::Search => {
             l.section(tr("Search"));

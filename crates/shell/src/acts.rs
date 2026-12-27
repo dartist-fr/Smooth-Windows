@@ -642,6 +642,25 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::WidgetShortcut => {
+                // Explorer copies paths in quotes.
+                let path = text.trim().trim_matches('"').to_string();
+                if !path.is_empty() {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(|c| {
+                        if !c.widgets.shortcut_paths.contains(&path) {
+                            c.widgets.shortcut_paths.push(path)
+                        }
+                    });
+                }
+            }
+            Field::WidgetPhoto => {
+                let path = text.trim().trim_matches('"').to_string();
+                clear(self);
+                self.set_field(None);
+                self.set(|c| c.widgets.photo_path = path);
+            }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
         }
     }

@@ -112,6 +112,53 @@ compilation change.
     l'exécutable `Smooth-Windows-0_6_0-3.exe`, le zip source complet
     et leurs SHA-256 dans les notes. Aucune annonce externe.
 
+## Build 0.6.0-sw.4 (widgets de bureau, masquage plein écran)
+
+Mêmes coupures par défaut et même sortie de secours que la sw.3,
+conservées intégralement. Version affichée `0.6.0-sw.4`.
+
+12. **Réglage de masquage en plein écran** (`bar.hide_fullscreen`,
+    activé par défaut ; Réglages → Barre) : la détection plein écran
+    existait déjà en amont (fenêtre au premier plan couvrant l'écran,
+    exclusions bureau/shell/Smooth) et la barre partait sans réglage.
+    Désactivé, la barre reste visible sur une vidéo ou un jeu plein
+    écran. L'état masqué à la main (Ctrl+Alt+B) reste séparé : la fin
+    du plein écran ne réaffiche pas une barre masquée volontairement
+    (logique pure `bar_away` dans `crates/core/src/widgets.rs`,
+    testée).
+13. **Widgets de bureau** (nouveau, `crates/shell/src/desk.rs`,
+    config `[widgets]` dans `crates/core/src/widgets.rs`) : huit
+    fenêtres posées sur le bureau, derrière les fenêtres normales,
+    style verre assorti à la palette de la barre (thème clair/sombre,
+    accent), déplaçables et redimensionnables à la souris, positions
+    et tailles persistées dans `config.toml`, opacité réglable,
+    verrouillage (Réglages ou clic droit), chaque widget activable
+    dans Réglages → Widgets de bureau. Masqués en plein écran si le
+    réglage du point 12 est actif. Les huit widgets : horloge et date ;
+    météo ; calendrier du mois avec navigation et prochain rendez-vous
+    du jour ; notes modifiables au clic, texte local uniquement ;
+    état du PC (processeur, mémoire, disque, batterie) ; musique en
+    cours avec précédent/lecture-pause/suivant ; raccourcis vers des
+    applications ou dossiers (chemins configurés dans les Réglages,
+    clic = ouvrir) ; photo au choix (chemin d'image configuré,
+    recadrée pour remplir le widget).
+14. **Sources de données réutilisées, aucun nouvel appel réseau** :
+    météo Open-Meteo déjà présente en amont (ville choisie par
+    l'utilisateur, GET HTTPS, coordonnées envoyées au service,
+    rafraîchissement 30 min, échec = message discret) ; musique par
+    les contrôles média Windows déjà utilisés par la pilule ; état du
+    PC par l'échantillonneur existant (rafraîchissement 2 s quand le
+    widget est affiché) et l'état batterie existant ; calendrier par
+    les calendriers .ics déjà lus si l'utilisateur en a ajouté, sinon
+    calendrier seul. Aucune télémétrie ajoutée.
+15. **Textes** : nouvelles chaînes traduites en français
+    (`crates/core/src/lang/fr.txt`) ; les autres catalogues contiennent
+    ces clés en anglais (repli non traduit), comme au point 8.
+16. **Tests ajoutés** : config widgets et `hide_fullscreen`
+    (défauts depuis un ancien fichier, aller-retour TOML), logique
+    `bar_away`, grille du calendrier, formatages de tailles
+    (`crates/core/src/widgets.rs`, `config.rs`).
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

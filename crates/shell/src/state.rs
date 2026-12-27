@@ -79,6 +79,8 @@ pub enum Page {
     Look,
     Bar,
     Home,
+    /// Smooth Windows build: desktop widgets.
+    Widgets,
     Search,
     Alerts,
     Keys,
@@ -90,7 +92,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Rescue, Page::About];
+    pub const ALL: [Page; 13] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Widgets, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Rescue, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +117,10 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    /// Smooth Windows build: a path for the shortcuts widget.
+    WidgetShortcut,
+    /// Smooth Windows build: a picture path for the photo widget.
+    WidgetPhoto,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -128,6 +134,8 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    /// Smooth Windows build: how solid the desktop widgets are.
+    WidgetOpacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -83,6 +83,8 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// Smooth Windows build: repaint the desktop widgets.
+    Desk,
 }
 
 struct TrayMenu {
@@ -161,6 +163,8 @@ pub struct App {
     host: isize,
     pub to: Services,
     pub screens: Vec<Overlay>,
+    /// Smooth Windows build: desktop widgets.
+    pub desk: crate::desk::Desk,
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
@@ -284,6 +288,7 @@ impl App {
             host,
             to,
             screens: vec![],
+            desk: crate::desk::Desk::default(),
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
@@ -351,6 +356,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
+        a.after(Tick::Desk, 500);
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
@@ -414,6 +420,9 @@ impl App {
             while let Some(e) = win::next() {
                 self.event(e);
             }
+            while let Some(e) = crate::desk::next() {
+                self.desk_event(e);
+            }
             self.link.awake();
             while let Ok(m) = self.rx.try_recv() {
                 self.message(m);
@@ -434,6 +443,7 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
+            self.desk.sync(&self.st, &self.covered, self.visible);
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -493,7 +503,7 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured) || self.st.cfg.widgets.pc.enabled;
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -564,7 +574,7 @@ impl App {
                     _ => None,
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-                let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
+                let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk) || self.st.cfg.widgets.pc.enabled;
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
@@ -714,6 +724,14 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::Desk => {
+                if self.st.cfg.widgets.any_enabled() {
+                    // The clock's seconds, the music progress and the PC numbers.
+                    self.st.now = util::local_now();
+                    self.desk.sync(&self.st, &self.covered, self.visible);
+                }
+                self.after(Tick::Desk, 1000);
+            }
         }
     }
 
@@ -1230,6 +1248,7 @@ impl App {
         }
     }
     fn build(&mut self) -> Result<()> {
+        self.desk.destroy_all();
         self.screens.clear();
         for m in self.monitors() {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
@@ -1511,10 +1530,10 @@ impl App {
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
-            let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
+            let full = (self.covered.contains(&id) || self.game && self.covered.is_empty()) && self.st.cfg.bar.hide_fullscreen;
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
-            let away = full || self.st.bar_hidden || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
+            let away = smooth_core::widgets::bar_away(self.st.bar_hidden, full, true, self.st.cfg.bar.hide == Hide::Always, self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.
             if away && !full && !self.st.bar_hidden && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
@@ -1745,7 +1764,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::WidgetPhoto, &c.widgets.photo_path)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -2253,6 +2272,35 @@ impl App {
         self.st.rescue_capture = which;
         self.take_keys();
         self.dirty |= topic::VIEW;
+    }
+
+    /// Smooth Windows build: what a desktop widget asked for.
+    fn desk_event(&mut self, e: crate::desk::DeskEv) {
+        use crate::desk::DeskEv;
+        match e {
+            DeskEv::Moved(kind, x, y, w, h) => {
+                let c = self.st.cfg.widgets.get_mut(kind);
+                (c.x, c.y, c.w, c.h) = (x, y, w, h);
+                self.unsaved.config = true;
+                self.after(Tick::Save, 400);
+            }
+            DeskEv::Media(cmd) => {
+                let _ = self.to.media.send(cmd);
+            }
+            DeskEv::Open(path) => {
+                util::open(&path);
+            }
+            DeskEv::Note(text) => {
+                if self.st.cfg.widgets.note_text != text {
+                    self.st.cfg.widgets.note_text = text;
+                    self.unsaved.config = true;
+                    self.after(Tick::Save, 800);
+                }
+            }
+            DeskEv::ToggleLock => self.set(|c| c.widgets.locked ^= true),
+            DeskEv::Refresh => {}
+        }
+        self.desk.sync(&self.st, &self.covered, self.visible);
     }
     fn leave(&mut self) {
         self.screen_time();

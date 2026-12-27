@@ -1,6 +1,7 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::widgets::Widgets;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -143,6 +144,8 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub rescue: Rescue,
+    /// Smooth Windows build: desktop widgets.
+    pub widgets: Widgets,
 }
 
 /// Smooth Windows build: the way back to normal Windows, and hiding the bar without
@@ -328,6 +331,8 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// Smooth Windows build: leave while something is full screen on that screen.
+    pub hide_fullscreen: bool,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -483,6 +488,7 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
+            hide_fullscreen: true,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -574,6 +580,7 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             rescue: section(&t, "rescue"),
+            widgets: section(&t, "widgets"),
         };
         c.repair();
         c
@@ -608,6 +615,7 @@ impl Config {
         }
         self.rescue.back_to_windows = back.text();
         self.rescue.toggle_bar = toggle.text();
+        self.widgets.repair();
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -719,6 +727,24 @@ mod tests {
         assert_eq!((fixed.rescue.back_to_windows.as_str(), fixed.rescue.toggle_bar.as_str()), ("ctrl+alt+w", "ctrl+alt+b"));
         let dup = Config::parse("[rescue]\nback_to_windows = \"ctrl+alt+b\"\ntoggle_bar = \"ctrl+alt+b\"");
         assert_ne!(dup.rescue.back_to_windows, dup.rescue.toggle_bar);
+    }
+
+    #[test]
+    fn widgets_and_fullscreen_hide_round_trip() {
+        // An old config file knows neither: full-screen hide on, widgets shown.
+        let old = Config::parse("[bar]\nhide = \"never\"");
+        assert!(old.bar.hide_fullscreen);
+        assert!(old.widgets.clock.enabled && old.widgets.photo.enabled);
+        let mut c = Config::default();
+        c.bar.hide_fullscreen = false;
+        c.widgets.locked = true;
+        c.widgets.opacity = 0.5;
+        c.widgets.clock.x = 400;
+        c.widgets.notes.enabled = false;
+        c.widgets.note_text = "Courses\nLait".into();
+        c.widgets.shortcut_paths = vec!["C:\\Jeux".into()];
+        c.widgets.photo_path = "C:\\Images\\chat.jpg".into();
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn values_are_clamped() {

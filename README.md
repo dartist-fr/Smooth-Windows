@@ -1,45 +1,72 @@
 # Smooth Windows
 
-Version **0.6.0-sw.3**, basée sur [Smooth de fursonek](https://github.com/fursonek/smooth)
+Version **0.6.0-sw.4**, basée sur [Smooth de fursonek](https://github.com/fursonek/smooth)
 (version officielle 0.6.0) : une barre des tâches et un menu Démarrer
 flottants pour Windows 11, compilée ici avec les fonctions sensibles coupées
-par défaut et une **sortie de secours** pour repasser à Windows normal en
-un geste.
+par défaut, une **sortie de secours** pour repasser à Windows normal en
+un geste, et des **widgets de bureau** personnalisables.
 
 Logiciel libre sous licence **GPL-3.0** (voir `LICENSE`), attribution à
 l'auteur d'origine conservée. La liste exacte des modifications par rapport
 à Smooth 0.6.0 est dans [`MODIFICATIONS.md`](MODIFICATIONS.md).
 
-> État : la 0.6.0-sw.3 corrige le crash au démarrage des builds
-> précédentes (compilées en GNU, elles se fermaient avant même de
-> démarrer : ne pas utiliser les 0.6.0-sw.1 / sw.2). Elle est compilée
-> en MSVC, comme la version officielle, et le workflow de build vérifie
-> que `smooth.exe --version` affiche bien `Smooth 0.6.0-sw.3` avant de
-> publier la release. Elle n'a pas encore été testée sur un PC réel. Le premier
+> État : la 0.6.0-sw.4 ajoute les widgets de bureau et le réglage de
+> masquage en plein écran. Ne pas utiliser les 0.6.0-sw.1 / sw.2
+> (compilées en GNU, elles se fermaient avant même de démarrer). Elle
+> est compilée en MSVC, comme la version officielle, et le workflow de
+> build vérifie que `smooth.exe --version` affiche bien
+> `Smooth 0.6.0-sw.4` avant de publier la release. Elle n'a pas encore
+> été testée sur un PC réel. Le premier
 > test se fait en mode essai `--try` (voir plus bas). L'exécutable n'est pas
 > signé : Defender ou SmartScreen peut afficher un avertissement, comme
 > pour la version officielle.
 
 ## Télécharger
 
-La release **v0.6.0-sw.3** contient :
+La release **v0.6.0-sw.4** contient :
 
-- `Smooth-Windows-0_6_0-3.exe` — l'exécutable Windows 64 bits,
+- `Smooth-Windows-0_6_0-4.exe` — l'exécutable Windows 64 bits,
   compilé en MSVC sous Windows (GitHub Actions), comme la version
   officielle.
-- `Smooth-Windows-0_6_0-3-source.zip` — le code source complet de cette
+- `Smooth-Windows-0_6_0-4-source.zip` — le code source complet de cette
   version, tel qu'il a servi à compiler l'exécutable.
 
 La taille et le SHA-256 de chaque fichier sont indiqués dans les notes
-de la release v0.6.0-sw.3. Vérifier l'exécutable avant de le lancer,
+de la release v0.6.0-sw.4. Vérifier l'exécutable avant de le lancer,
 dans PowerShell, dans le dossier où il se trouve :
 
 ```powershell
-Get-FileHash .\Smooth-Windows-0_6_0-3.exe -Algorithm SHA256
+Get-FileHash .\Smooth-Windows-0_6_0-4.exe -Algorithm SHA256
 ```
 
 Le résultat doit être exactement le hash indiqué dans les notes de la
 release.
+
+## Widgets de bureau
+
+Huit widgets posés sur le bureau, derrière les fenêtres, dans le même
+style verre que la barre : **horloge et date**, **météo** (ville à
+choisir dans Réglages → Météo et comptes ; données Open-Meteo, GET HTTPS
+uniquement, coordonnées de la ville envoyées au service, aucune
+télémétrie), **calendrier** du mois (navigation ‹ ›, prochain rendez-vous
+du jour si un calendrier est ajouté), **notes** modifiables au clic
+(texte gardé sur le PC), **état du PC** (processeur, mémoire, disque,
+batterie), **musique en cours** (titre, artiste, pochette,
+précédent/lecture-pause/suivant), **raccourcis** vers des applications
+ou dossiers (chemins ajoutés dans les Réglages) et **photo** au choix
+(chemin d'image dans les Réglages).
+
+Personnalisation dans Réglages → **Widgets de bureau** : chaque widget
+s'active ou se coupe, opacité réglable, verrouillage des positions.
+À la souris : glisser un widget pour le déplacer, glisser son coin en
+bas à droite pour le redimensionner, clic droit sur un widget pour
+verrouiller/déverrouiller. Positions et tailles sont gardées dans
+`config.toml` (section `[widgets]`).
+
+Réglages → **Barre** → **Masquer en plein écran** (activé par défaut) :
+la barre et les widgets disparaissent pendant qu'un jeu ou une vidéo
+couvre l'écran, et reviennent après. Une barre masquée à la main
+(Ctrl+Alt+B) ne réapparaît pas toute seule à la fin du plein écran.
 
 ## Sortie de secours
 
@@ -68,10 +95,10 @@ raccourcis y sont inactifs, mais on peut déjà les changer.
 Sorties en ligne de commande :
 
 ```powershell
-.\Smooth-Windows-0_6_0-3.exe --back-to-windows   # quitter + barre Windows
-.\Smooth-Windows-0_6_0-3.exe --quit              # quitter seulement
-.\Smooth-Windows-0_6_0-3.exe --restore           # barre Windows seulement
-.\Smooth-Windows-0_6_0-3.exe --uninstall         # désinstaller (confirmation)
+.\Smooth-Windows-0_6_0-4.exe --back-to-windows   # quitter + barre Windows
+.\Smooth-Windows-0_6_0-4.exe --quit              # quitter seulement
+.\Smooth-Windows-0_6_0-4.exe --restore           # barre Windows seulement
+.\Smooth-Windows-0_6_0-4.exe --uninstall         # désinstaller (confirmation)
 ```
 
 ## Premier lancement : mode essai
@@ -81,7 +108,7 @@ essai** : la barre Windows reste visible, aucune touche n'est interceptée,
 rien n'est installé.
 
 ```powershell
-.\Smooth-Windows-0_6_0-3.exe --try
+.\Smooth-Windows-0_6_0-4.exe --try
 ```
 
 1. Écran de bienvenue : laisser « Start with Windows » éteint.
@@ -112,10 +139,10 @@ se prépare ici, à partir du code officiel, avec les mêmes réglages.
 
 ## Code source
 
-Ce dépôt contient le code source de la version 0.6.0-sw.3 (Rust,
+Ce dépôt contient le code source de la version 0.6.0-sw.4 (Rust,
 GPL-3.0). Le workflow `.github/workflows/build.yml` compile
 l'exécutable en MSVC sur `windows-latest`, vérifie `--version`, puis
-crée la release v0.6.0-sw.3 si elle n'existe pas encore. Les workflows
+crée la release v0.6.0-sw.4 si elle n'existe pas encore. Les workflows
 du projet d'origine (release en double, annonce Discord) ne sont pas
 repris. Le zip source de la release contient l'arbre complet tel qu'il
 a servi à compiler l'exécutable.
