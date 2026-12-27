@@ -35,11 +35,11 @@ pub enum Key {
     Mute,
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
-    /// Damien build: the rescue shortcut back to normal Windows.
+    /// Smooth Windows build: the rescue shortcut back to normal Windows.
     BackToWindows,
-    /// Damien build: hide or show the Smooth bar without quitting.
+    /// Smooth Windows build: hide or show the Smooth bar without quitting.
     ToggleBar,
-    /// Damien build: a shortcut being chosen in the settings, packed as in
+    /// Smooth Windows build: a shortcut being chosen in the settings, packed as in
     /// `smooth_core::config::Chord`; 0 means the choice was cancelled (Esc).
     Captured(u32),
 }
@@ -51,12 +51,12 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
-/// Damien build: the two rescue shortcuts, packed as in
+/// Smooth Windows build: the two rescue shortcuts, packed as in
 /// `smooth_core::config::Chord` (0 = none). They are matched exactly and
 /// nothing about other keys is kept or logged.
 pub static RESCUE_BACK: AtomicU32 = AtomicU32::new(0);
 pub static RESCUE_TOGGLE: AtomicU32 = AtomicU32::new(0);
-/// Damien build: while true, the next key pressed with its modifiers is
+/// Smooth Windows build: while true, the next key pressed with its modifiers is
 /// reported as `Key::Captured` instead of doing anything else.
 pub static CAPTURE: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
@@ -259,7 +259,7 @@ impl Machine {
             }
             _ => {}
         }
-        // Damien build: rescue shortcuts first, so they work with the bar
+        // Smooth Windows build: rescue shortcuts first, so they work with the bar
         // hidden, a panel open, or in a game. Exact modifiers only; the key
         // is swallowed so it does not also reach the program in front.
         {

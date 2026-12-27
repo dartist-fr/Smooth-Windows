@@ -152,7 +152,7 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
-    /// Damien build: a row with two buttons, the first one standing out.
+    /// Smooth Windows build: a row with two buttons, the first one standing out.
     fn buttons2(&mut self, title: &str, sub: &str, first: &str, act1: Act, second: &str, act2: Act) {
         let w1 = self.ui.p.measure(first, 13.0, 600) + 32.0;
         let w2 = self.ui.p.measure(second, 13.0, 600) + 32.0;
@@ -476,7 +476,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::Rescue => {
-            // Damien build: the way out, in plain sight.
+            // Smooth Windows build: the way out, in plain sight.
             let chord = |s: &str| Chord::parse(s).map_or_else(|| s.to_string(), |c| c.label());
             let back = chord(&cfg.rescue.back_to_windows);
             let toggle = chord(&cfg.rescue.toggle_bar);

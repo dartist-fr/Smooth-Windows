@@ -68,7 +68,7 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
-        // Damien build: what the desktop rescue shortcut runs. Quitting the
+        // Smooth Windows build: what the desktop rescue shortcut runs. Quitting the
         // running copy already restores the taskbar; restoring again covers
         // a copy that is no longer answering, or none running at all.
         "--back-to-windows" => {

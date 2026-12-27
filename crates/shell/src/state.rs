@@ -85,7 +85,7 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
-    /// Damien build: back to normal Windows, desktop shortcuts, rescue keys.
+    /// Smooth Windows build: back to normal Windows, desktop shortcuts, rescue keys.
     Rescue,
     About,
 }
@@ -234,7 +234,7 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
-    /// Damien build, Settings -> Rescue.
+    /// Smooth Windows build, Settings -> Rescue.
     RescueBack,
     RescueUninstall,
     RescueDesktop,
@@ -445,11 +445,11 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
-    /// Damien build: the bar was hidden by hand (shortcut or Rescue page).
+    /// Smooth Windows build: the bar was hidden by hand (shortcut or Rescue page).
     pub bar_hidden: bool,
-    /// Damien build: a rescue shortcut is being chosen by pressing it.
+    /// Smooth Windows build: a rescue shortcut is being chosen by pressing it.
     pub rescue_capture: Option<bool>,
-    /// Damien build: what the Rescue page last did, or why it could not.
+    /// Smooth Windows build: what the Rescue page last did, or why it could not.
     pub rescue_msg: Option<String>,
 }
 

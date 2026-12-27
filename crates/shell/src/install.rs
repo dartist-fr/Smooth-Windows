@@ -104,7 +104,7 @@ pub fn install() -> Done {
     Ok(())
 }
 
-/// Damien build: two shortcuts on the Desktop, pointing at the copy of
+/// Smooth Windows build: two shortcuts on the Desktop, pointing at the copy of
 /// Smooth that is running now. "Back to normal Windows" works even if the
 /// Smooth bar no longer answers, because it is a separate process that asks
 /// the running copy to quit and restores the Windows taskbar. If the exe is

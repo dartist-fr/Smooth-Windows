@@ -145,7 +145,7 @@ pub struct Config {
     pub rescue: Rescue,
 }
 
-/// Damien build: the way back to normal Windows, and hiding the bar without
+/// Smooth Windows build: the way back to normal Windows, and hiding the bar without
 /// quitting. Both shortcuts are global, stored as text like `ctrl+alt+w`,
 /// and can be changed in Settings -> Rescue. Never logged anywhere.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -453,7 +453,7 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            // Damien build: no update checks unless he switches them on.
+            // Smooth Windows build: no update checks unless switched on.
             updates: false,
         }
     }

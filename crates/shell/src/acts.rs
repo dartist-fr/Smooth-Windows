@@ -411,7 +411,7 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
-            // Damien build, Settings -> Rescue. Quitting restores the
+            // Smooth Windows build, Settings -> Rescue. Quitting restores the
             // Windows taskbar; uninstalling asks first (its own dialog)
             // and is a separate process, as `--uninstall` already was.
             Act::RescueBack => self.quit(),

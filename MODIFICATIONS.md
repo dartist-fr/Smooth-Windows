@@ -5,15 +5,15 @@ tag `v0.6.0`, commit `f8599a83c7216d11eca02cb884f4af203839281f`.
 Smooth est un logiciel libre sous licence **GPL-3.0** (voir `LICENSE`) ; cette version
 modifiée est distribuée sous la même licence, avec son code source complet.
 Ce n'est pas un programme original : le code est celui de Smooth, avec les seuls
-changements listés ci-dessous, faits le 27 décembre 2026 pour Damien.
+changements listés ci-dessous, faits le 27 décembre 2026.
 
-## Build 0.6.0-damien.1
+## Build 0.6.0-sw.1
 
 1. **Version** : `Cargo.toml` (et `Cargo.lock`) passent de `0.6.0` à
-   `0.6.0-damien.1`, pour distinguer cette build de l'officielle.
-   `--version` et Réglages → À propos affichent `0.6.0-damien.1`.
+   `0.6.0-sw.1`, pour distinguer cette build de l'officielle.
+   `--version` et Réglages → À propos affichent `0.6.0-sw.1`.
 2. **`crates/core/src/release.rs`** : la comparaison de versions ignore le
-   suffixe `-damien.1` et compare sur `0.6.0`, pour ne pas casser la
+   suffixe `-sw.1` et compare sur `0.6.0`, pour ne pas casser la
    détection de nouvelles versions. Test associé adapté.
 3. **`crates/shell/src/views/settings.rs`** : la page À propos affiche la
    version complète avec suffixe ; import devenu inutile retiré.
@@ -34,10 +34,10 @@ Le démarrage automatique avec Windows n'est pas activé par défaut
 (vérifié dans le code : il ne s'active que par l'interrupteur des Réglages
 ou de l'écran de bienvenue).
 
-## Build 0.6.0-damien.2 (sortie de secours)
+## Build 0.6.0-sw.2 (sortie de secours)
 
-Mêmes coupures par défaut que la damien.1, conservées intégralement.
-Version affichée `0.6.0-damien.2` (`--version`, Réglages → À propos,
+Mêmes coupures par défaut que la sw.1, conservées intégralement.
+Version affichée `0.6.0-sw.2` (`--version`, Réglages → À propos,
 comparaison amont toujours sur `0.6.0`). Ajouts, tous dans le code existant :
 
 5. **Page « Secours / Retour à Windows »** dans les Réglages

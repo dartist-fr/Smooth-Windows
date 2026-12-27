@@ -1,6 +1,6 @@
-# Smooth Windows — version de Damien
+# Smooth Windows
 
-Version **0.6.0-damien.2**, basée sur [Smooth de fursonek](https://github.com/fursonek/smooth)
+Version **0.6.0-sw.2**, basée sur [Smooth de fursonek](https://github.com/fursonek/smooth)
 (version officielle 0.6.0) : une barre des tâches et un menu Démarrer
 flottants pour Windows 11, compilée ici avec les fonctions sensibles coupées
 par défaut et une **sortie de secours** pour repasser à Windows normal en
@@ -17,20 +17,20 @@ l'auteur d'origine conservée. La liste exacte des modifications par rapport
 
 ## Télécharger
 
-La release **v0.6.0-damien.2** contient :
+La release **v0.6.0-sw.2** contient :
 
-- `Smooth-Damien-0_6_0-2.exe` — l'exécutable Windows 64 bits
+- `Smooth-Windows-0_6_0-2.exe` — l'exécutable Windows 64 bits
   (3 443 712 octets)
-  SHA-256 : `c9c842c62608d84bc1936c7c7b7eb438775d8d6dbacd5acb7853c0b484de5b6f`
-- `Smooth-Damien-0_6_0-2-source.zip` — le code source complet de cette
-  version (5 001 906 octets)
-  SHA-256 : `d5777f2ff8a0671cb1774d717e4473d100f958398167ae75d4a1c6180eea68bd`
+  SHA-256 : `12686fe3d397a5e826d17fab32e80d3cb6d5f0e021fdfc0082ba260852e34509`
+- `Smooth-Windows-0_6_0-2-source.zip` — le code source complet de cette
+  version (5 010 824 octets)
+  SHA-256 : `47cd20e7e36c86d53077939ff2261fa9ba2eb15bcd4ae62901eec436ead3752b`
 
 Vérifier l'exécutable avant de le lancer, dans PowerShell, dans le dossier
 où il se trouve :
 
 ```powershell
-Get-FileHash .\Smooth-Damien-0_6_0-2.exe -Algorithm SHA256
+Get-FileHash .\Smooth-Windows-0_6_0-2.exe -Algorithm SHA256
 ```
 
 Le résultat doit être exactement le hash ci-dessus.
@@ -62,10 +62,10 @@ raccourcis y sont inactifs, mais on peut déjà les changer.
 Sorties en ligne de commande :
 
 ```powershell
-.\Smooth-Damien-0_6_0-2.exe --back-to-windows   # quitter + barre Windows
-.\Smooth-Damien-0_6_0-2.exe --quit              # quitter seulement
-.\Smooth-Damien-0_6_0-2.exe --restore           # barre Windows seulement
-.\Smooth-Damien-0_6_0-2.exe --uninstall         # désinstaller (confirmation)
+.\Smooth-Windows-0_6_0-2.exe --back-to-windows   # quitter + barre Windows
+.\Smooth-Windows-0_6_0-2.exe --quit              # quitter seulement
+.\Smooth-Windows-0_6_0-2.exe --restore           # barre Windows seulement
+.\Smooth-Windows-0_6_0-2.exe --uninstall         # désinstaller (confirmation)
 ```
 
 ## Premier lancement : mode essai
@@ -75,7 +75,7 @@ essai** : la barre Windows reste visible, aucune touche n'est interceptée,
 rien n'est installé.
 
 ```powershell
-.\Smooth-Damien-0_6_0-2.exe --try
+.\Smooth-Windows-0_6_0-2.exe --try
 ```
 
 1. Écran de bienvenue : laisser « Start with Windows » éteint.
@@ -106,7 +106,7 @@ se prépare ici, à partir du code officiel, avec les mêmes réglages.
 
 ## Code source
 
-Ce dépôt contient le code source de la version 0.6.0-damien.2 (Rust,
+Ce dépôt contient le code source de la version 0.6.0-sw.2 (Rust,
 GPL-3.0). Les workflows GitHub Actions du projet d'origine n'y sont pas
 repris : son workflow de release créerait une release en double et son
 annonce Discord n'a pas lieu d'être ici. Le zip source de la release

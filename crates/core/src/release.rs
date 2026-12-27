@@ -21,7 +21,7 @@ impl Version {
     }
     /// The one that is running.
     pub fn own() -> Version {
-        // A personal build carries a suffix ("0.6.0-damien.2"); compare on the release numbers.
+        // A personal build carries a suffix ("0.6.0-sw.2"); compare on the release numbers.
         Version::parse(env!("CARGO_PKG_VERSION").split('-').next().unwrap_or_default()).unwrap_or_default()
     }
 }

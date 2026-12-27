@@ -1308,7 +1308,7 @@ impl App {
     }
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
-        // Damien build: the rescue shortcuts are always listened for outside
+        // Smooth Windows build: the rescue shortcuts are always listened for outside
         // trial mode, even with every other shortcut off or in a game, so
         // there is always a way back. Only those two combinations are taken.
         let packed = |s: &str| smooth_core::config::Chord::parse(s).map_or(0, |c| c.pack());
@@ -1756,7 +1756,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
-        // Damien build: choosing a rescue shortcut does not outlive the panel.
+        // Smooth Windows build: choosing a rescue shortcut does not outlive the panel.
         if self.st.rescue_capture.is_some() {
             self.rescue_capture(None);
         }
@@ -2230,7 +2230,7 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
-    /// Damien build: hide or show the bar by hand. Smooth keeps running and
+    /// Smooth Windows build: hide or show the bar by hand. Smooth keeps running and
     /// the Windows taskbar stays hidden; the rescue shortcut, the Rescue
     /// page, or the desktop shortcut bring normal Windows back.
     pub fn toggle_bar(&mut self) {
@@ -2248,7 +2248,7 @@ impl App {
         self.aside();
         self.dirty |= topic::ALL;
     }
-    /// Damien build: start or stop choosing a rescue shortcut by pressing it.
+    /// Smooth Windows build: start or stop choosing a rescue shortcut by pressing it.
     pub fn rescue_capture(&mut self, which: Option<bool>) {
         self.st.rescue_capture = which;
         self.take_keys();

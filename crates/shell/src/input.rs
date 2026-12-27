@@ -1089,7 +1089,7 @@ impl App {
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
-            // Damien build: the way back, wherever the bar is. Quitting
+            // Smooth Windows build: the way back, wherever the bar is. Quitting
             // restores the Windows taskbar (see `App::leave`).
             Key::BackToWindows => self.quit(),
             Key::ToggleBar => self.toggle_bar(),
@@ -1103,7 +1103,7 @@ impl App {
             }
         }
     }
-    /// Damien build: a rescue shortcut was pressed in the settings to
+    /// Smooth Windows build: a rescue shortcut was pressed in the settings to
     /// choose it. Validated here; nothing about the keys is logged.
     fn rescue_captured(&mut self, packed: u32) {
         use smooth_core::config::Chord;
