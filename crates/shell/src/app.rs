@@ -202,6 +202,8 @@ pub struct App {
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
+    /// Screens with a maximised window (solid strip behind the bar).
+    maximized: Vec<isize>,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
@@ -313,6 +315,7 @@ impl App {
             active: false,
             tray_menu: None,
             covered: vec![],
+            maximized: vec![],
             reached: vec![],
             revealed: None,
             game: false,
@@ -1491,6 +1494,7 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
+        let mut maximized: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
@@ -1501,6 +1505,9 @@ impl App {
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
             if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
                 covered.push(s.m.id);
+            }
+            if self.st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && wins::maximized(w.hwnd) == Some(s.m.id)) {
+                maximized.push(s.m.id);
             }
         }
         let front_is_game = !covered.is_empty() && {
@@ -1533,6 +1540,10 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        if maximized != self.maximized {
+            self.dirty |= topic::CLOCK;
+        }
+        self.maximized = maximized;
         self.covered = covered;
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
@@ -1546,6 +1557,11 @@ impl App {
             let id = self.screens[n].m.id;
             let full = (self.covered.contains(&id) || self.game && self.covered.is_empty()) && self.st.cfg.bar.hide_fullscreen;
             self.screens[n].keep_off(&self.st, full);
+            let solid = smooth_core::widgets::solid_bar_back(self.st.cfg.bar.solid_when_maximized, self.maximized.contains(&id), self.covered.contains(&id));
+            if self.screens[n].solid_back != solid {
+                self.screens[n].solid_back = solid;
+                self.dirty |= topic::CLOCK;
+            }
             let s = &self.screens[n];
             let away = smooth_core::widgets::bar_away(self.st.bar_hidden, full, true, self.st.cfg.bar.hide == Hide::Always, self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.

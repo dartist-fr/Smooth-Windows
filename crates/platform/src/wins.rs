@@ -423,6 +423,22 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+/// The monitor a maximised (not full-screen) window sits on, if it is one.
+pub fn maximized(h: isize) -> Option<isize> {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || !IsZoomed(w).as_bool() || cloaked(w) {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid == GetCurrentProcessId() || matches!(class(w).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return None;
+        }
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+        (!m.is_invalid()).then_some(m.0 as isize)
+    }
+}
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
 pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
     unsafe {

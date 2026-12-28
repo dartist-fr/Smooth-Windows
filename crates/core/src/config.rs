@@ -337,6 +337,8 @@ pub struct Bar {
     pub hide: Hide,
     /// Smooth Windows build: leave while something is full screen on that screen.
     pub hide_fullscreen: bool,
+    /// Smooth Windows build: solid strip behind the bar while a window is maximised.
+    pub solid_when_maximized: bool,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -648,6 +650,7 @@ impl Default for Bar {
             floating_panels: false,
             hide: Hide::Never,
             hide_fullscreen: true,
+            solid_when_maximized: true,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -897,9 +900,11 @@ mod tests {
         // An old config file knows neither: full-screen hide on, widgets shown.
         let old = Config::parse("[bar]\nhide = \"never\"");
         assert!(old.bar.hide_fullscreen);
+        assert!(old.bar.solid_when_maximized);
         assert!(old.widgets.clock.enabled && old.widgets.photo.enabled);
         let mut c = Config::default();
         c.bar.hide_fullscreen = false;
+        c.bar.solid_when_maximized = false;
         c.widgets.locked = true;
         c.widgets.opacity = 0.5;
         c.widgets.clock.x = 400;

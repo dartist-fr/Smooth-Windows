@@ -240,6 +240,25 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     bornes, débordement (`crates/core/src/config.rs`,
     `crates/core/src/layout.rs`).
 
+25. **Fond uni quand une fenêtre est maximisée** : une fenêtre
+    maximisée s'arrête au-dessus de la bande réservée à la barre, donc
+    le fond d'écran se voyait dans les espaces entre les îlots. Quand
+    une fenêtre est maximisée sur l'écran de la barre, la bande derrière
+    les îlots est maintenant peinte d'une couleur unie opaque (couleur
+    `solid` du thème clair/sombre, pleine largeur, hauteur de la bande
+    réservée) ; sur le bureau, rien ne change et le fond d'écran reste
+    visible autour des îlots. Réglage Réglages → Barre → « Fond uni
+    quand une fenêtre est maximisée », activé par défaut,
+    `bar.solid_when_maximized` dans `config.toml` (ancien fichier sans
+    la clé = activé). Détection par écran réutilisant la surveillance
+    existante (`look_around`, toutes les 2 s et sur événement fenêtre) :
+    fenêtre maximisée non réduite sur cet écran (`wins::maximized`,
+    `IsZoomed`, classes du shell et processus propre exclus). Distinct
+    du masquage plein écran : jeu/vidéo plein écran = barre masquée si
+    le réglage est actif, fenêtre maximisée de travail = barre visible
+    fond uni ; décision pure `solid_bar_back` testée
+    (`crates/core/src/widgets.rs`).
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

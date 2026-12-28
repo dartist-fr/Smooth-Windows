@@ -275,6 +275,12 @@ fn rows(l: &mut List, p: Page) {
                 cfg.bar.hide_fullscreen,
                 |c| c.bar.hide_fullscreen ^= true,
             );
+            l.toggle(
+                tr("Solid background when maximised"),
+                tr("While a window is maximised, the strip behind the bar is one plain colour instead of showing the wallpaper"),
+                cfg.bar.solid_when_maximized,
+                |c| c.bar.solid_when_maximized ^= true,
+            );
             l.section(tr("Panel widths"));
             l.note(tr("How wide each panel that opens from the bar is. Changes apply at once."));
             for (kind, name) in [

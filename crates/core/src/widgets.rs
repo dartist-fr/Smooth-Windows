@@ -317,6 +317,13 @@ pub fn bar_away(manual: bool, fullscreen: bool, hide_fullscreen: bool, hide_alwa
     manual || (fullscreen && hide_fullscreen) || hide_always || reached
 }
 
+/// Whether the strip behind the bar is painted solid: a maximised window ends
+/// above the reserved strip, so the wallpaper would show between the islands.
+/// On the desktop it stays clear. Full screen is separate (the bar leaves).
+pub fn solid_bar_back(enabled: bool, maximized: bool, fullscreen: bool) -> bool {
+    enabled && maximized && !fullscreen
+}
+
 /// The 42 cells of a month view: blanks, then the days. Weeks start on
 /// Monday unless told otherwise.
 pub fn month_cells(year: i32, month: u8, monday_first: bool) -> Vec<Option<u8>> {
@@ -400,6 +407,18 @@ mod tests {
         assert!(!bar_away(false, false, true, false, false));
         assert!(bar_away(false, false, true, true, false));
         assert!(bar_away(false, false, true, false, true));
+    }
+    #[test]
+    fn solid_back_only_behind_a_maximised_window() {
+        // Desktop: clear, the wallpaper shows around the islands.
+        assert!(!solid_bar_back(true, false, false));
+        // Maximised window: plain strip, no wallpaper between the islands.
+        assert!(solid_bar_back(true, true, false));
+        // Setting off: never solid.
+        assert!(!solid_bar_back(false, true, false));
+        // Full screen is the hide setting's business, not the solid strip's.
+        assert!(!solid_bar_back(true, true, true));
+        assert!(!solid_bar_back(true, false, true));
     }
     #[test]
     fn month_grid() {

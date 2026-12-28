@@ -21,6 +21,7 @@ use windows::core::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
+use windows_numerics::{Vector2, Vector3};
 
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +140,9 @@ pub struct Overlay {
     _target: DesktopWindowTarget,
     /// The islands, and what opens above them.
     bars: ContainerVisual,
+    /// Plain strip behind the islands while a window is maximised.
+    back: SpriteVisual,
+    pub solid_back: bool,
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
@@ -196,6 +200,9 @@ impl Overlay {
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
+        let back = c.CreateSpriteVisual()?;
+        back.SetOpacity(0.0)?;
+        bars.Children()?.InsertAtBottom(&back)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
@@ -208,6 +215,8 @@ impl Overlay {
             gfx: gfx.clone(),
             _target: target,
             bars,
+            back,
+            solid_back: false,
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
@@ -317,6 +326,14 @@ impl Overlay {
 
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
+        // Solid strip behind the islands (see `solid_bar_back`): full width,
+        // the reserved strip's height, theme colour, no wallpaper between islands.
+        let strip_h = (layout::STRIP * self.scale).round();
+        let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 - strip_h } else { 0.0 };
+        self.back.SetOffset(Vector3 { X: 0.0, Y: y, Z: 0.0 })?;
+        self.back.SetSize(Vector2 { X: self.m.w as f32, Y: strip_h })?;
+        self.back.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(smooth_compose::glass::ui_color(st.pal.solid))?)?;
+        self.back.SetOpacity(if self.solid_back && self.side == Side::Here { 1.0 } else { 0.0 })?;
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));

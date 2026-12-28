@@ -652,3 +652,5 @@ Island widths = Island widths
 How wide each island in the bar itself may grow. A narrower island keeps its essential content. Changes apply at once. = How wide each island in the bar itself may grow. A narrower island keeps its essential content. Changes apply at once.
 Music in the bar = Music in the bar
 Clock, weather and status = Clock, weather and status
+Solid background when maximised = Solid background when maximised
+While a window is maximised, the strip behind the bar is one plain colour instead of showing the wallpaper = While a window is maximised, the strip behind the bar is one plain colour instead of showing the wallpaper
