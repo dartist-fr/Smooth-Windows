@@ -139,6 +139,8 @@ pub enum Slide {
     WidgetBlur,
     WidgetOwnOpacity(smooth_core::widgets::WidgetKind),
     WidgetTextScale(smooth_core::widgets::WidgetKind),
+    /// Smooth Windows build: width of a panel that opens from the bar.
+    PanelWidth(smooth_core::config::PanelKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

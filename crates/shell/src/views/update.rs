@@ -7,7 +7,6 @@ use smooth_core::i18n::tr;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::{rect, Rect};
 
-const W: f32 = 440.0;
 const PAD: f32 = 22.0;
 const HEAD: f32 = 46.0;
 const FOOT: f32 = 38.0;
@@ -34,15 +33,15 @@ fn places<'a>(sh: &Shared, r: &'a Release, w: f32) -> (Vec<(&'a Note, Rect)>, f3
 /// Room for what went wrong, if something did.
 fn trouble(st: &State, sh: &Shared) -> f32 {
     match &st.update.stage {
-        Stage::Failed(e) => 16.0 + sh.measure(e, 12.5, 400, Some(W - 2.0 * PAD)).1.ceil().min(68.0),
+        Stage::Failed(e) => 16.0 + sh.measure(e, 12.5, 400, Some(st.cfg.panels.update - 2.0 * PAD)).1.ceil().min(68.0),
         _ => 0.0,
     }
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
-    let notes = st.update.release.as_ref().map_or(0.0, |r| places(sh, r, W - 2.0 * PAD).1);
+    let notes = st.update.release.as_ref().map_or(0.0, |r| places(sh, r, st.cfg.panels.update - 2.0 * PAD).1);
     let notes = if notes > 0.0 { notes.min(NOTES) + 16.0 } else { 0.0 };
-    (W, (PAD + HEAD + notes + trouble(st, sh) + 18.0 + FOOT + PAD - 4.0).min(ctx.h - 24.0))
+    (st.cfg.panels.update.min(ctx.w - 24.0), (PAD + HEAD + notes + trouble(st, sh) + 18.0 + FOOT + PAD - 4.0).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {

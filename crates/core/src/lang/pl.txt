@@ -642,3 +642,6 @@ Time zone = Time zone
 Top row = Top row
 Unlock positions = Unlock positions
 Widgets line up while you drag them = Widgets line up while you drag them
+Panel widths = Panel widths
+How wide each panel that opens from the bar is. Changes apply at once. = How wide each panel that opens from the bar is. Changes apply at once.
+Music, calendar and notifications = Music, calendar and notifications

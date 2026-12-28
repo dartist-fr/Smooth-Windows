@@ -275,6 +275,25 @@ fn rows(l: &mut List, p: Page) {
                 cfg.bar.hide_fullscreen,
                 |c| c.bar.hide_fullscreen ^= true,
             );
+            l.section(tr("Panel widths"));
+            l.note(tr("How wide each panel that opens from the bar is. Changes apply at once."));
+            for (kind, name) in [
+                (PanelKind::Home, tr("Music, calendar and notifications")),
+                (PanelKind::Start, tr("Start and search")),
+                (PanelKind::Clips, tr("Clipboard")),
+                (PanelKind::Quick, tr("Quick settings")),
+                (PanelKind::Weather, tr("Weather")),
+                (PanelKind::Update, tr("New version")),
+            ] {
+                let (_, lo, hi) = kind.bounds();
+                let width = cfg.panels.get(kind);
+                if let Some(q) = l.row(name, "", 250.0) {
+                    let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                    l.ui.slider(slider, (width - lo) / (hi - lo), None, name, Slide::PanelWidth(kind));
+                    let color = l.ui.c.text;
+                    l.ui.right(&format!("{} px", width as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+                }
+            }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));

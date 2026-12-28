@@ -555,6 +555,10 @@ impl App {
             Slide::WidgetBlur => self.set(|c| c.widgets.glass_blur = v),
             Slide::WidgetOwnOpacity(kind) => self.set(move |c| c.widgets.get_mut(*kind).opacity = Some(0.35 + 0.65 * v)),
             Slide::WidgetTextScale(kind) => self.set(move |c| c.widgets.get_mut(*kind).text_scale = 0.8 + 0.6 * v),
+            Slide::PanelWidth(kind) => {
+                let (_, lo, hi) = kind.bounds();
+                self.set(move |c| c.panels.set(*kind, lo + (hi - lo) * v));
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {

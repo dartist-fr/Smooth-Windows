@@ -144,6 +144,8 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub rescue: Rescue,
+    /// Smooth Windows build: width of each panel that opens from the bar.
+    pub panels: Panels,
     /// Smooth Windows build: desktop widgets.
     pub widgets: Widgets,
 }
@@ -381,6 +383,55 @@ pub struct Home {
     pub focus_minutes: i64,
 }
 
+/// Smooth Windows build: how wide each panel that opens from the bar is, in
+/// interface units. Defaults are the widths the panels always had.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panels {
+    /// Music, calendar, notifications and the rest of the pill's panel.
+    pub home: f32,
+    pub start: f32,
+    pub clips: f32,
+    pub quick: f32,
+    pub weather: f32,
+    pub update: f32,
+}
+/// One panel whose width can be set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelKind { Home, Start, Clips, Quick, Weather, Update }
+impl PanelKind {
+    pub const ALL: [PanelKind; 6] = [Self::Home, Self::Start, Self::Clips, Self::Quick, Self::Weather, Self::Update];
+    /// (default, smallest usable, largest) width.
+    pub fn bounds(self) -> (f32, f32, f32) {
+        match self {
+            Self::Home => (456.0, 320.0, 720.0),
+            Self::Start => (640.0, 420.0, 960.0),
+            Self::Clips => (800.0, 480.0, 1100.0),
+            Self::Quick => (384.0, 300.0, 560.0),
+            Self::Weather => (400.0, 300.0, 600.0),
+            Self::Update => (440.0, 340.0, 640.0),
+        }
+    }
+}
+impl Default for Panels {
+    fn default() -> Self {
+        Self { home: 456.0, start: 640.0, clips: 800.0, quick: 384.0, weather: 400.0, update: 440.0 }
+    }
+}
+impl Panels {
+    pub fn get(&self, k: PanelKind) -> f32 {
+        match k { PanelKind::Home => self.home, PanelKind::Start => self.start, PanelKind::Clips => self.clips, PanelKind::Quick => self.quick, PanelKind::Weather => self.weather, PanelKind::Update => self.update }
+    }
+    pub fn set(&mut self, k: PanelKind, w: f32) {
+        let (d, lo, hi) = k.bounds();
+        let w = if w.is_finite() { w.clamp(lo, hi).round() } else { d };
+        match k { PanelKind::Home => self.home = w, PanelKind::Start => self.start = w, PanelKind::Clips => self.clips = w, PanelKind::Quick => self.quick = w, PanelKind::Weather => self.weather = w, PanelKind::Update => self.update = w }
+    }
+    pub fn repair(&mut self) {
+        for k in PanelKind::ALL { let w = self.get(k); self.set(k, w); }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WeatherCfg {
@@ -581,6 +632,7 @@ impl Config {
             ai: section(&t, "ai"),
             rescue: section(&t, "rescue"),
             widgets: section(&t, "widgets"),
+            panels: section(&t, "panels"),
         };
         c.repair();
         c
@@ -616,6 +668,7 @@ impl Config {
         self.rescue.back_to_windows = back.text();
         self.rescue.toggle_bar = toggle.text();
         self.widgets.repair();
+        self.panels.repair();
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -747,6 +800,23 @@ mod tests {
         c.widgets.shortcut_paths = vec!["C:\\Jeux".into()];
         c.widgets.photo_path = "C:\\Images\\chat.jpg".into();
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn panel_widths_default_to_the_old_sizes_and_round_trip() {
+        // An old config file knows no [panels]: the widths the panels always had.
+        let old = Config::parse("[bar]\nhide = \"never\"");
+        assert_eq!(old.panels, Panels::default());
+        for k in PanelKind::ALL { assert_eq!(old.panels.get(k), k.bounds().0); }
+        let mut c = Config::default();
+        c.panels.set(PanelKind::Home, 340.0);
+        c.panels.set(PanelKind::Clips, 620.0);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        // Out of bounds and broken values are clamped or fall back.
+        let wide = Config::parse("[panels]\nhome = 5000.0\nquick = 10.0\nstart = 700.0\n");
+        assert_eq!((wide.panels.home, wide.panels.quick, wide.panels.start), (720.0, 300.0, 700.0));
+        let mut p = Panels::default();
+        p.set(PanelKind::Home, f32::NAN);
+        assert_eq!(p.home, 456.0);
     }
     #[test]
     fn values_are_clamped() {

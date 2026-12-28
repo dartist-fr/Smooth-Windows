@@ -643,3 +643,6 @@ Time zone = Fuseau horaire
 Top row = Rangée en haut
 Unlock positions = Déverrouiller les positions
 Widgets line up while you drag them = Les widgets s'alignent pendant que vous les déplacez
+Panel widths = Largeur des panneaux
+How wide each panel that opens from the bar is. Changes apply at once. = Largeur de chaque panneau qui s'ouvre depuis la barre. Appliqué immédiatement.
+Music, calendar and notifications = Musique, calendrier et notifications

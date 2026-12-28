@@ -206,6 +206,19 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     config sw.5, aimantation, dispositions, formats d'horloge, ligne de
     prévision (`crates/core/src/widgets.rs`).
 
+23. **Largeur des panneaux** : chaque panneau qui s'ouvre depuis la
+    barre a sa largeur réglable dans Réglages → Barre → Largeur des
+    panneaux (musique/calendrier/notifications 456 px par défaut,
+    bornes 320–720 ; Démarrer et recherche 640, 420–960, la recherche
+    garde son élargissement proportionnel ; presse-papiers 800,
+    480–1100 ; réglages rapides 384, 300–560 ; météo 400, 300–600 ;
+    nouvelle version 440, 340–640). Section `[panels]` de
+    `config.toml`, valeurs bornées à la lecture, défauts = tailles
+    historiques : aucun changement visuel sans toucher aux curseurs.
+    Le contenu s'adapte à la largeur (texte tronqué, contrôles média
+    accessibles à 320 px). Tests : défauts, aller-retour config,
+    bornes (`crates/core/src/config.rs`).
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

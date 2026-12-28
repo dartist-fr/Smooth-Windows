@@ -20,8 +20,8 @@ const CELL: f32 = 138.0;
 /// How many rows Page Up and Page Down go.
 pub const PAGE: usize = 6;
 
-pub fn size(ctx: Ctx) -> (f32, f32) {
-    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    (st.cfg.panels.clips.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
