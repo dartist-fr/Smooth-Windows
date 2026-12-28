@@ -559,6 +559,10 @@ impl App {
                 let (_, lo, hi) = kind.bounds();
                 self.set(move |c| c.panels.set(*kind, lo + (hi - lo) * v));
             }
+            Slide::IslandWidth(kind) => {
+                let (_, lo, hi) = kind.bounds();
+                self.set(move |c| c.islands.set(*kind, lo + (hi - lo) * v));
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {

@@ -146,6 +146,8 @@ pub struct Config {
     pub rescue: Rescue,
     /// Smooth Windows build: width of each panel that opens from the bar.
     pub panels: Panels,
+    /// Smooth Windows build: greatest width of each island in the bar itself.
+    pub islands: IslandWidths,
     /// Smooth Windows build: desktop widgets.
     pub widgets: Widgets,
 }
@@ -432,6 +434,112 @@ impl Panels {
     }
 }
 
+/// Smooth Windows build: how wide each island in the bar itself may grow, in
+/// interface units. A cap, not a fixed width: an island with little to say
+/// stays narrower, and the defaults are the greatest widths the islands
+/// always had, so nothing changes until a slider moves. Past the cap the
+/// content gives way in order: long titles truncate, secondary words and
+/// icons drop, the apps island shows fewer icons behind its "more" button.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IslandWidths {
+    /// The pill while music or a video plays: cover, title, visualiser.
+    pub media: f32,
+    /// Weather, quick settings and the clock in one island.
+    pub status: f32,
+    /// Start and the app icons.
+    pub apps: f32,
+    pub memory: f32,
+    pub cpu: f32,
+    pub disk: f32,
+    pub network: f32,
+    pub ai: f32,
+    pub github: f32,
+    pub screen_time: f32,
+    pub wallpaper: f32,
+    pub tray: f32,
+}
+/// One island whose greatest width can be set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandWidthKind { Media, Status, Apps, Memory, Cpu, Disk, Network, Ai, Github, ScreenTime, Wallpaper, Tray }
+impl IslandWidthKind {
+    pub const ALL: [IslandWidthKind; 12] = [
+        Self::Media, Self::Status, Self::Apps, Self::Memory, Self::Cpu, Self::Disk,
+        Self::Network, Self::Ai, Self::Github, Self::ScreenTime, Self::Wallpaper, Self::Tray,
+    ];
+    /// (default, smallest usable, largest) greatest width.
+    pub fn bounds(self) -> (f32, f32, f32) {
+        match self {
+            // 8 + cover 30 + 10 + title up to 210 + 14 + wave 26 + 16.
+            Self::Media => (314.0, 170.0, 520.0),
+            Self::Status => (420.0, 200.0, 560.0),
+            Self::Apps => (1200.0, 160.0, 1400.0),
+            Self::Memory => (200.0, 90.0, 320.0),
+            Self::Cpu => (200.0, 90.0, 320.0),
+            Self::Disk => (200.0, 90.0, 320.0),
+            Self::Network => (260.0, 110.0, 400.0),
+            Self::Ai => (240.0, 60.0, 420.0),
+            Self::Github => (260.0, 110.0, 400.0),
+            Self::ScreenTime => (200.0, 90.0, 320.0),
+            Self::Wallpaper => (84.0, 48.0, 200.0),
+            Self::Tray => (420.0, 80.0, 640.0),
+        }
+    }
+}
+impl Default for IslandWidths {
+    fn default() -> Self {
+        let mut w = Self { media: 0.0, status: 0.0, apps: 0.0, memory: 0.0, cpu: 0.0, disk: 0.0, network: 0.0, ai: 0.0, github: 0.0, screen_time: 0.0, wallpaper: 0.0, tray: 0.0 };
+        for k in IslandWidthKind::ALL { w.set(k, k.bounds().0); }
+        w
+    }
+}
+impl IslandWidths {
+    pub fn get(&self, k: IslandWidthKind) -> f32 {
+        match k {
+            IslandWidthKind::Media => self.media, IslandWidthKind::Status => self.status,
+            IslandWidthKind::Apps => self.apps, IslandWidthKind::Memory => self.memory,
+            IslandWidthKind::Cpu => self.cpu, IslandWidthKind::Disk => self.disk,
+            IslandWidthKind::Network => self.network, IslandWidthKind::Ai => self.ai,
+            IslandWidthKind::Github => self.github, IslandWidthKind::ScreenTime => self.screen_time,
+            IslandWidthKind::Wallpaper => self.wallpaper, IslandWidthKind::Tray => self.tray,
+        }
+    }
+    pub fn set(&mut self, k: IslandWidthKind, w: f32) {
+        let (d, lo, hi) = k.bounds();
+        let w = if w.is_finite() { w.clamp(lo, hi).round() } else { d };
+        match k {
+            IslandWidthKind::Media => self.media = w, IslandWidthKind::Status => self.status = w,
+            IslandWidthKind::Apps => self.apps = w, IslandWidthKind::Memory => self.memory = w,
+            IslandWidthKind::Cpu => self.cpu = w, IslandWidthKind::Disk => self.disk = w,
+            IslandWidthKind::Network => self.network = w, IslandWidthKind::Ai => self.ai = w,
+            IslandWidthKind::Github => self.github = w, IslandWidthKind::ScreenTime => self.screen_time = w,
+            IslandWidthKind::Wallpaper => self.wallpaper = w, IslandWidthKind::Tray => self.tray = w,
+        }
+    }
+    pub fn repair(&mut self) {
+        for k in IslandWidthKind::ALL { let w = self.get(k); self.set(k, w); }
+    }
+    /// The cap that applies to one island of the bar, if it has one. The pill
+    /// is capped only while it shows media; the desktop button is fixed.
+    pub fn cap(&self, i: Island) -> Option<f32> {
+        Some(match i {
+            Island::Pill => self.media,
+            Island::Status => self.status,
+            Island::Apps => self.apps,
+            Island::Memory => self.memory,
+            Island::Cpu => self.cpu,
+            Island::Disk => self.disk,
+            Island::Network => self.network,
+            Island::Ai => self.ai,
+            Island::Github => self.github,
+            Island::ScreenTime => self.screen_time,
+            Island::Wallpaper => self.wallpaper,
+            Island::Tray => self.tray,
+            Island::ShowDesktop => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WeatherCfg {
@@ -633,6 +741,7 @@ impl Config {
             rescue: section(&t, "rescue"),
             widgets: section(&t, "widgets"),
             panels: section(&t, "panels"),
+            islands: section(&t, "islands"),
         };
         c.repair();
         c
@@ -669,6 +778,7 @@ impl Config {
         self.rescue.toggle_bar = toggle.text();
         self.widgets.repair();
         self.panels.repair();
+        self.islands.repair();
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -817,6 +927,28 @@ mod tests {
         let mut p = Panels::default();
         p.set(PanelKind::Home, f32::NAN);
         assert_eq!(p.home, 456.0);
+    }
+    #[test]
+    fn island_widths_default_to_the_old_maxima_and_round_trip() {
+        // An old config file knows no [islands]: the greatest widths the
+        // islands always had, and the sw.7 panel widths beside them survive.
+        let old = Config::parse("[panels]\nhome = 377.0\n");
+        assert_eq!(old.islands, IslandWidths::default());
+        assert_eq!(old.panels.home, 377.0);
+        for k in IslandWidthKind::ALL { assert_eq!(old.islands.get(k), k.bounds().0); }
+        let mut c = Config::default();
+        c.islands.set(IslandWidthKind::Media, 220.0);
+        c.islands.set(IslandWidthKind::Status, 300.0);
+        c.islands.set(IslandWidthKind::Apps, 500.0);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        // Out of bounds and broken values are clamped or fall back.
+        let wide = Config::parse("[islands]\nmedia = 5000.0\nstatus = 10.0\napps = 640.0\n");
+        assert_eq!((wide.islands.media, wide.islands.status, wide.islands.apps), (520.0, 200.0, 640.0));
+        let mut w = IslandWidths::default();
+        w.set(IslandWidthKind::Media, f32::NAN);
+        assert_eq!(w.media, 314.0);
+        assert_eq!(w.cap(Island::Pill), Some(314.0));
+        assert_eq!(w.cap(Island::ShowDesktop), None);
     }
     #[test]
     fn values_are_clamped() {

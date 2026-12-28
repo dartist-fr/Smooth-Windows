@@ -219,6 +219,27 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     accessibles à 320 px). Tests : défauts, aller-retour config,
     bornes (`crates/core/src/config.rs`).
 
+24. **Largeur des îlots dans la barre** : chaque îlot affiché dans la
+    barre elle-même a une largeur maximale réglable dans Réglages →
+    Barre → Largeur des îlots (section distincte de la largeur des
+    panneaux de la sw.7, qui concerne ce qui s'ouvre au clic) :
+    musique dans la barre 314 px par défaut (bornes 170–520, le titre
+    se tronque, pochette et visualiseur restent), horloge/météo/état
+    420 (200–560, abandonne dans l'ordre la météo, le pourcentage de
+    batterie et la date, puis volume et batterie, l'horloge reste),
+    applications 1200 (160–1400, moins d'icônes derrière le bouton
+    « plus »), mémoire/processeur/disque/temps d'écran 200 (90–320),
+    réseau/GitHub 260 (110–400), limites IA 240 (60–420), fond
+    d'écran 84 (48–200), zone de notification 420 (80–640). Section
+    `[islands]` de `config.toml`, valeurs bornées à la lecture,
+    défauts = plus grandes largeurs historiques : aucun changement
+    visuel sans toucher aux curseurs. Appliqué en direct dans la
+    barre. Si même les îlots fixes dépassent l'écran, les plus larges
+    cèdent en premier (plancher 120 px, contenu tronqué) pour que la
+    rangée ne déborde jamais. Tests : défauts, aller-retour config,
+    bornes, débordement (`crates/core/src/config.rs`,
+    `crates/core/src/layout.rs`).
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

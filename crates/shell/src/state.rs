@@ -141,6 +141,8 @@ pub enum Slide {
     WidgetTextScale(smooth_core::widgets::WidgetKind),
     /// Smooth Windows build: width of a panel that opens from the bar.
     PanelWidth(smooth_core::config::PanelKind),
+    /// Smooth Windows build: greatest width of an island in the bar itself.
+    IslandWidth(smooth_core::config::IslandWidthKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -647,3 +647,7 @@ Widgets line up while you drag them = Widgets line up while you drag them
 Panel widths = Panel widths
 How wide each panel that opens from the bar is. Changes apply at once. = How wide each panel that opens from the bar is. Changes apply at once.
 Music, calendar and notifications = Music, calendar and notifications
+Island widths = Island widths
+How wide each island in the bar itself may grow. A narrower island keeps its essential content. Changes apply at once. = How wide each island in the bar itself may grow. A narrower island keeps its essential content. Changes apply at once.
+Music in the bar = Music in the bar
+Clock, weather and status = Clock, weather and status

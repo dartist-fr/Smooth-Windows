@@ -53,6 +53,22 @@ pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, w
     out
 }
 
+/// Smooth Windows build: when even the fixed islands together are wider than
+/// the screen, the widest ones give way first, down to `floor` each, so the
+/// row never spills off the edges. Content past the new width is truncated
+/// by the island's own window.
+pub fn shrink_to_fit<K: Copy>(items: &mut [Item<K>], width: f32, gap: f32, margin: f32, floor: f32) {
+    let avail = (width - margin * 2.0).max(0.0);
+    loop {
+        let total = items.iter().map(|i| i.w + gap).sum::<f32>() - gap;
+        if total <= avail {
+            return;
+        }
+        let Some(widest) = items.iter_mut().filter(|i| i.w > floor).max_by(|a, b| a.w.total_cmp(&b.w)) else { return };
+        widest.w = (widest.w - (total - avail)).max(floor);
+    }
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -155,6 +171,21 @@ mod tests {
         assert_eq!(p[0], Placed { kind: 's', x: 8.0, w: 400.0 });
         assert!(even(&p) && p.last().unwrap().x + p.last().unwrap().w <= 992.0);
         assert_eq!(p.iter().map(|p| p.kind).collect::<String>(), "spa", "the outermost gives way");
+    }
+    #[test]
+    fn a_row_wider_than_the_screen_shrinks_its_widest_islands() {
+        let mut items = vec![it('s', 420.0), it('p', 314.0), it('a', 500.0)];
+        shrink_to_fit(&mut items, 1000.0, 8.0, 8.0, 120.0);
+        let total = items.iter().map(|i| i.w + 8.0).sum::<f32>() - 8.0;
+        assert!(total <= 984.0, "{items:?}");
+        assert_eq!(items[1].w, 314.0, "the narrowest is left alone");
+        // Already fitting: nothing moves. Hopeless: everything at the floor.
+        let mut ok = vec![it('s', 200.0), it('p', 200.0)];
+        shrink_to_fit(&mut ok, 1000.0, 8.0, 8.0, 120.0);
+        assert_eq!(ok[0].w, 200.0);
+        let mut tiny = vec![it('s', 420.0), it('p', 314.0)];
+        shrink_to_fit(&mut tiny, 200.0, 8.0, 8.0, 120.0);
+        assert!(tiny.iter().all(|i| i.w == 120.0));
     }
     #[test]
     fn overflow_keeps_room_for_more() {

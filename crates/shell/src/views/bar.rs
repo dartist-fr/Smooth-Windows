@@ -58,7 +58,17 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
-    (f.x.ceil(), h)
+    let mut w = f.x.ceil();
+    // Smooth Windows build: the small islands never grow past their set
+    // width; what does not fit is dropped in `island` or clipped here.
+    // The pill (only its media face is capped), the status island (it sheds
+    // chunks instead) and the apps (fitted in the layout) cap themselves.
+    if !matches!(i, Island::Pill | Island::Status | Island::Apps) {
+        if let Some(cap) = st.cfg.islands.cap(i) {
+            w = w.min(cap);
+        }
+    }
+    (w, h)
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
@@ -244,7 +254,8 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     if pins.is_empty() {
         return;
     }
-    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
+    let slots = ((ctx.w * 0.18).min(st.cfg.islands.tray) / 32.0) as usize;
+    let slots = slots.max(2);
     let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
     f.gap(5.0);
     for &i in &pins[..visible] {
@@ -260,6 +271,86 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+/// Weather, quick settings and the clock in one island. Smooth Windows
+/// build: it never grows past its set width; chunks shed in order (see
+/// `status_flow`) until it fits, the clock always stays.
+fn status(f: &mut Flow, st: &State) {
+    let cap = st.cfg.islands.status;
+    let mut level = 3;
+    for l in 0..3 {
+        let mut m = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h };
+        status_flow(&mut m, st, l);
+        if m.x.ceil() <= cap {
+            level = l;
+            break;
+        }
+    }
+    status_flow(f, st, level);
+}
+
+fn status_flow(f: &mut Flow, st: &State, level: u8) {
+    let c = f.c;
+    let day = Date::of(st.now);
+    f.gap(6.0);
+    let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+        let from = f.x;
+        // The clickable area goes under what is drawn, so reserve it first.
+        f.gap(9.0);
+        draw(f);
+        f.gap(9.0);
+        let r = rect(from, 4.0, f.x - from, f.h - 8.0);
+        if let Some(ui) = &mut f.ui {
+            let s = ui.spot(r, label, 16.0, act);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.detail = detail;
+        }
+    };
+    // Smooth Windows build: past its set width the island sheds, in order,
+    // the weather, the battery percent and the date, then volume and battery.
+    if level == 0 {
+        if let Some(w) = &st.weather {
+        chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+            f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+            f.gap(5.0);
+            f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+            });
+        }
+    }
+    let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+    chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+        if !st.in_use.microphone.is_empty() {
+            f.icon(g::MIC, 13.0, c.warn);
+            f.gap(7.0);
+        }
+        if !st.in_use.camera.is_empty() {
+            f.icon(g::CAMERA, 13.0, c.good);
+            f.gap(7.0);
+        }
+        f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
+        if level < 3 {
+            f.gap(8.0);
+            f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+            if let Some(b) = &st.battery {
+                f.gap(8.0);
+                f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                if level < 2 {
+                    f.gap(3.0);
+                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
+                }
+            }
+        }
+    });
+    let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
+    chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+        if level < 2 {
+            f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+            f.gap(7.0);
+        }
+        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+    });
+    f.gap(6.0);
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -268,57 +359,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
-        Island::Status => {
-            f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                // The clickable area goes under what is drawn, so reserve it first.
-                f.gap(9.0);
-                draw(f);
-                f.gap(9.0);
-                let r = rect(from, 4.0, f.x - from, f.h - 8.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                }
-            };
-            if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                    f.gap(5.0);
-                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
-                });
-            }
-            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13.0, c.warn);
-                    f.gap(7.0);
-                }
-                if !st.in_use.camera.is_empty() {
-                    f.icon(g::CAMERA, 13.0, c.good);
-                    f.gap(7.0);
-                }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
-                f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
-                    f.gap(8.0);
-                    f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
-                    f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
-                }
-            });
-            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-                f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
-            });
-            f.gap(6.0);
-            return;
-        }
+        Island::Status => return status(f, st),
         _ => {}
     }
     f.gap(10.0);
@@ -329,22 +370,27 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             gauge(f, v, g::MEMORY);
             f.gap(8.0);
             f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(6.0);
-            f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
+            if st.cfg.islands.memory >= 160.0 {
+                f.gap(6.0);
+                f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
+            }
         }
         Island::Cpu => {
             let v = st.stats.cpu;
             f.icon(g::CPU, 15.0, c.dim);
             f.gap(7.0);
             f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(8.0);
-            f.add(52.0, |ui, r| {
+            let chart = (st.cfg.islands.cpu - 118.0).clamp(0.0, 52.0);
+            if chart >= 16.0 {
+                f.gap(8.0);
+                f.add(chart, |ui, r| {
                 let mut h: Vec<f32> = st.cpu.iter().copied().collect();
                 while h.len() < 30 {
                     h.insert(0, 0.0);
                 }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
-            });
+                    ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
+                });
+            }
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
@@ -354,8 +400,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     gauge(f, v, g::DISK);
                     f.gap(8.0);
                     f.text(&bytes(d.free), 13.0, 600, c.text);
-                    f.gap(5.0);
-                    f.text(tr("free"), 12.5, 400, c.dim);
+                    if st.cfg.islands.disk >= 150.0 {
+                        f.gap(5.0);
+                        f.text(tr("free"), 12.5, 400, c.dim);
+                    }
                 }
                 DiskShows::Activity => {
                     gauge(f, d.busy, g::DISK);
@@ -365,11 +413,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Network => {
-            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
+            let both = [('↓', st.stats.down), ('↑', st.stats.up)];
+            for (glyph, v) in if st.cfg.islands.network >= 160.0 { &both[..] } else { &both[..1] } {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
-                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
+                f.sized(&speed(*v), "88.8 MB/s", 12.5, 400, c.text);
+                f.gap(if *glyph == '↓' { 8.0 } else { 0.0 });
             }
         }
         Island::Ai => {
@@ -394,7 +443,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 any = true;
                 f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
                 f.gap(7.0);
-                if cfg.detail == Detail::Names {
+                if cfg.detail == Detail::Names && st.cfg.islands.ai >= 160.0 {
                     f.text(&p.name, 12.5, 400, c.dim);
                     f.gap(5.0);
                 }
@@ -411,17 +460,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.icon(g::CODE, 14.0, c.dim);
             f.gap(8.0);
             f.text(&today.to_string(), 13.0, 600, c.text);
-            f.gap(5.0);
-            f.text(tr("today"), 12.5, 400, c.dim);
-            f.gap(9.0);
-            for i in (0..7).rev() {
+            if st.cfg.islands.github >= 120.0 {
+                f.gap(5.0);
+                f.text(tr("today"), 12.5, 400, c.dim);
+            }
+            if st.cfg.islands.github >= 170.0 {
+                f.gap(9.0);
+                for i in (0..7).rev() {
                 let level = st.github.iter().find(|d| d.0 == day.add(-i)).map_or(0, |d| d.1);
-                f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
-                f.gap(if i > 0 { 3.0 } else { 0.0 });
+                    f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
+                    f.gap(if i > 0 { 3.0 } else { 0.0 });
+                }
             }
         }
         Island::ScreenTime => {
-            for (id, _) in st.screen.top(day, 3) {
+            let icons = if st.cfg.islands.screen_time >= 170.0 { 3 } else if st.cfg.islands.screen_time >= 130.0 { 2 } else { 1 };
+            for (id, _) in st.screen.top(day, icons) {
                 f.add(20.0, |ui, r| ui.picture(&IconRef::App(id), r.center(20.0, 20.0)));
                 f.gap(3.0);
             }
@@ -430,7 +484,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         Island::Wallpaper => {
             f.x = 5.0;
-            f.add(74.0, |ui, r| {
+            f.add((st.cfg.islands.wallpaper - 10.0).max(24.0), |ui, r| {
                 let r = r.inset(0.0, 5.0);
                 match &st.wallpaper {
                     Some(b) => ui.p.image(b, r, r.h / 2.0, 1.0),
@@ -600,7 +654,8 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(10.0);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            // Smooth Windows build: the media island's set width caps the title.
+            let shown = w.clamp(40.0, (st.cfg.islands.media - 104.0).max(40.0));
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
