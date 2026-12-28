@@ -48,6 +48,8 @@ pub enum DeskEv {
     Volume(f32),
     /// Draw the widgets again (calendar month changed, notes edited, ...).
     Refresh,
+    /// Pause or resume the timer, from the top pill.
+    TimerPause,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +63,7 @@ enum Btn {
     NoteNav(i32),
     AddNote,
     NoteColor,
+    TimerPause,
 }
 
 #[derive(Clone, Copy)]
@@ -158,6 +161,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         CAL_OFFSET.with_borrow_mut(|v| *v = (*v + by).clamp(-120, 120));
                         push(DeskEv::Refresh);
                     }
+                    Some(Btn::TimerPause) => push(DeskEv::TimerPause),
                     None => {}
                 }
             }
@@ -351,10 +355,12 @@ fn reachable(kind: WidgetKind, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
 pub struct Desk {
     registered: bool,
     handles: HashMap<WidgetKind, isize>,
+    top: Option<isize>,
+    top_registered: bool,
 }
 impl Default for Desk {
     fn default() -> Self {
-        Self { registered: false, handles: HashMap::new() }
+        Self { registered: false, handles: HashMap::new(), top: None, top_registered: false }
     }
 }
 
@@ -457,8 +463,12 @@ impl Desk {
             }
             draw(st, kind, handle, w, h);
         }
+        self.sync_top(st, covered, visible);
     }
     pub fn destroy_all(&mut self) {
+        if let Some(handle) = self.top.take() {
+            unsafe { let _ = DestroyWindow(hwnd(handle)); }
+        }
         for (_, handle) in self.handles.drain() {
             unsafe {
                 let _ = DestroyWindow(hwnd(handle));
@@ -1134,5 +1144,255 @@ fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i3
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Smooth Windows build: the little pill at the top of the screen.
+//
+// An original take on a common idea (a small glass pill at the top edge
+// saying what is playing / timing / copied / shelved, click to expand):
+// no code, asset or design from other docks. It floats above normal
+// windows, never takes the keyboard, and leaves while something is full
+// screen on the main display. Discord calls are not detected on their
+// own: a call only shows here if Windows reports it as media.
+
+const TOP_CLASS: PCWSTR = w!("SmoothTopPill");
+thread_local! {
+    static TOP_EXPANDED: RefCell<bool> = const { RefCell::new(false) };
+    static TOP_BUTTONS: RefCell<Vec<(i32, i32, i32, i32, Btn)>> = const { RefCell::new(Vec::new()) };
+    static TOP_RECT: RefCell<(i32, i32, i32, i32)> = const { RefCell::new((0, 0, 0, 0)) };
+}
+
+unsafe extern "system" fn top_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
+        match m {
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let act = TOP_BUTTONS.with_borrow(|b| {
+                    b.iter().find(|(bx, by, bw, bh, _)| x >= *bx && x < bx + bw && y >= *by && y < by + bh).map(|(_, _, _, _, b)| b.clone())
+                });
+                match act {
+                    Some(Btn::Media(cmd)) => push(DeskEv::Media(cmd)),
+                    Some(Btn::TimerPause) => push(DeskEv::TimerPause),
+                    Some(Btn::Volume(d)) => push(DeskEv::Volume(d)),
+                    _ => {
+                        TOP_EXPANDED.with_borrow_mut(|v| *v = !*v);
+                        push(DeskEv::Refresh);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONDOWN => {
+                TOP_EXPANDED.with_borrow_mut(|v| *v = false);
+                push(DeskEv::Refresh);
+                LRESULT(0)
+            }
+            WM_SYSCOMMAND | WM_CLOSE => LRESULT(0),
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+}
+
+/// What the top pill would say, and whether there is anything to say.
+fn top_face(st: &State) -> (smooth_core::config::TopPillFace, String, String) {
+    use smooth_core::config::TopPillFace as F;
+    let copy = if st.cfg.feeds.clipboard {
+        st.stash.items.iter().find(|i| matches!(i.kind, smooth_core::stash::StashKind::Text(_))).map(|i| i.line()).filter(|t| !t.is_empty())
+    } else {
+        None
+    };
+    let shelf = st.stash.items.iter().find(|i| matches!(i.kind, smooth_core::stash::StashKind::Files(_))).and_then(|i| match &i.kind {
+        smooth_core::stash::StashKind::Files(f) => Some(f.len()),
+        _ => None,
+    });
+    let face = smooth_core::config::top_pill_face(st.timer.is_some(), st.track.is_some(), copy.is_some(), shelf.is_some());
+    match face {
+        F::Timer => {
+            let t = st.timer.as_ref().unwrap();
+            (face, smooth_core::date::countdown(t.left().as_secs_f32().ceil() as i64), tr(if t.focus { "Focus" } else { "Timer" }).into())
+        }
+        F::Music => {
+            let t = st.track.as_ref().unwrap();
+            (face, t.title.clone(), t.artist.clone())
+        }
+        F::Copy => (face, copy.unwrap_or_default(), tr("Last copy").into()),
+        F::Shelf => (face, format!("{} {}", shelf.unwrap_or(0), tr("files on the shelf")), tr("Shelf").into()),
+        F::Clock => (face, st.clock(minutes(st.now)), capital(&long_date(Date::of(st.now)))),
+    }
+}
+
+impl Desk {
+    fn top_window(&mut self) -> Option<isize> {
+        if let Some(h) = self.top {
+            return Some(h);
+        }
+        unsafe {
+            if !self.top_registered {
+                let hi = GetModuleHandleW(None).ok()?;
+                let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(top_proc), hInstance: hi.into(), lpszClassName: TOP_CLASS, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+                self.top_registered = RegisterClassW(&wc) != 0;
+            }
+            if !self.top_registered {
+                return None;
+            }
+            let hi = GetModuleHandleW(None).ok()?;
+            let handle = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, TOP_CLASS, w!(""), WS_POPUP, 0, 0, 200, 40, None, None, Some(hi.into()), None).ok()?;
+            let on = BOOL(1);
+            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(handle, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+            self.top = Some(id(handle));
+            self.top
+        }
+    }
+
+    fn sync_top(&mut self, st: &State, covered: &[isize], visible: bool) {
+        let mon = smooth_platform::util::monitors().into_iter().find(|m| m.primary);
+        let Some(mon) = mon else { return };
+        let expanded = TOP_EXPANDED.with_borrow(|v| *v);
+        let (mut cx, mut cy) = (0, 0);
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                (cx, cy) = (pt.x, pt.y);
+            }
+        }
+        let (rx, ry, rw, rh) = TOP_RECT.with_borrow(|v| *v);
+        let over = cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh;
+        let mouse_top = cy <= mon.y + 2 && cx >= mon.x + mon.w / 2 - 260 && cx <= mon.x + mon.w / 2 + 260 || over;
+        let covered_here = st.cfg.bar.hide_fullscreen && covered.contains(&mon.id);
+        let show = smooth_core::config::top_pill_shown(st.cfg.top_pill.mode, visible, covered_here, mouse_top, expanded);
+        if !show {
+            if let Some(handle) = self.top {
+                unsafe { let _ = ShowWindow(hwnd(handle), SW_HIDE); }
+            }
+            return;
+        }
+        let Some(handle) = self.top_window() else { return };
+        let scale = mon.scale.clamp(0.75, 3.0);
+        let (face, title, sub) = top_face(st);
+        let (w, h) = if expanded {
+            ((380.0 * scale) as i32, (124.0 * scale) as i32)
+        } else {
+            let base = match face {
+                smooth_core::config::TopPillFace::Clock => 170.0,
+                smooth_core::config::TopPillFace::Timer => 210.0,
+                smooth_core::config::TopPillFace::Shelf => 250.0,
+                _ => 300.0,
+            };
+            ((base * scale) as i32, (40.0 * scale) as i32)
+        };
+        let (x, y) = (mon.x + (mon.w - w) / 2, mon.y + (8.0 * scale) as i32);
+        TOP_RECT.with_borrow_mut(|v| *v = (x, y, w, h));
+        unsafe {
+            let _ = SetWindowPos(hwnd(handle), Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        draw_top(st, handle, x, y, w, h, scale, face, &title, &sub, expanded);
+    }
+}
+
+fn draw_top(st: &State, handle: isize, x: i32, y: i32, w: i32, h: i32, scale: f32, face: smooth_core::config::TopPillFace, title: &str, sub: &str, expanded: bool) {
+    use smooth_core::config::TopPillFace as F;
+    let pal = &st.pal;
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let Ok(bmp) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            return;
+        };
+        let old = SelectObject(dc, bmp.into());
+        SetBkMode(dc, TRANSPARENT);
+        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        let bg = pal.solid;
+        let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
+        match glass_pixels(st, x, y, w, h) {
+            Some(g) if g.bgra.len() == px.len() => {
+                for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
+                    *p = [(src[0] as f32 * 0.35 + bb as f32 * 0.65) as u8, (src[1] as f32 * 0.35 + bgc as f32 * 0.65) as u8, (src[2] as f32 * 0.35 + br as f32 * 0.65) as u8, 255];
+                }
+            }
+            _ => {
+                for p in px.as_chunks_mut::<4>().0 {
+                    *p = [bb, bgc, br, 255];
+                }
+            }
+        }
+        let cv = Canvas { dc, w, h, scale };
+        let pad = (16.0 * scale) as i32;
+        let dot = match face {
+            F::Timer => pal.warn,
+            F::Music => pal.accent,
+            F::Copy => pal.good,
+            F::Shelf => pal.dim,
+            F::Clock => pal.accent,
+        };
+        cv.circle(pad + (5.0 * scale) as i32, if expanded { pad + (12.0 * scale) as i32 } else { h / 2 }, (5.0 * scale) as i32, dot);
+        let tx = pad + (20.0 * scale) as i32;
+        let mut buttons: Vec<(i32, i32, i32, i32, Btn)> = vec![];
+        if expanded {
+            cv.text(title, tx, pad - (4.0 * scale) as i32, w - tx - pad, (26.0 * scale) as i32, 15.0, 600, pal.text, 0);
+            cv.text(sub, tx, pad + (24.0 * scale) as i32, w - tx - pad, (22.0 * scale) as i32, 12.5, 400, pal.dim, 0);
+            let by = h - pad - (38.0 * scale) as i32;
+            let bw = (52.0 * scale) as i32;
+            let mut bx = (w - bw * 3) / 2;
+            let glyphs: Vec<(&str, Btn)> = match face {
+                F::Music => {
+                    let playing = st.track.as_ref().is_some_and(|t| t.playing);
+                    vec![("⏮", Btn::Media(media::Cmd::Prev)), (if playing { "⏸" } else { "▶" }, Btn::Media(media::Cmd::Toggle)), ("⏭", Btn::Media(media::Cmd::Next))]
+                }
+                F::Timer => vec![(if st.timer.as_ref().is_some_and(|t| t.paused.is_some()) { "▶" } else { "⏸" }, Btn::TimerPause)],
+                _ => vec![],
+            };
+            if face == F::Timer {
+                bx = (w - bw) / 2;
+            }
+            for (g, b) in glyphs {
+                cv.fill(bx, by, bw - (8.0 * scale) as i32, (38.0 * scale) as i32, (12.0 * scale) as i32, pal.card);
+                cv.text(g, bx, by, bw - (8.0 * scale) as i32, (38.0 * scale) as i32, 16.0, 600, pal.text, 1);
+                buttons.push((bx, by, bw - (8.0 * scale) as i32, (38.0 * scale) as i32, b));
+                bx += bw;
+            }
+        } else if sub.is_empty() || face == F::Clock {
+            cv.text(title, tx, 0, w - tx - pad, h, 14.0, 600, pal.text, 0);
+        } else {
+            cv.text(title, tx, (2.0 * scale) as i32, w - tx - pad, h / 2, 13.0, 600, pal.text, 0);
+            cv.text(sub, tx, h / 2 - (2.0 * scale) as i32, w - tx - pad, h / 2, 11.5, 400, pal.dim, 0);
+        }
+        cv.ring(0, 0, w, h, h / 2, pal.rim);
+        // Pill corners: radius is half the height when collapsed.
+        let alpha = 242u32;
+        let r = (if expanded { 22.0 * scale } else { h as f32 / 2.0 }).min(h as f32 / 2.0);
+        for yy in 0..h {
+            for xx in 0..w {
+                let (fx, fy) = (xx as f32 + 0.5, yy as f32 + 0.5);
+                let cxp = fx.clamp(r, w as f32 - r);
+                let cyp = fy.clamp(r, h as f32 - r);
+                let inside = (fx - cxp).powi(2) + (fy - cyp).powi(2) <= r * r;
+                let i = ((yy * w + xx) * 4) as usize;
+                if inside {
+                    for k in 0..3 {
+                        px[i + k] = (px[i + k] as u32 * alpha / 255) as u8;
+                    }
+                    px[i + 3] = alpha as u8;
+                } else {
+                    px[i..i + 4].fill(0);
+                }
+            }
+        }
+        TOP_BUTTONS.with_borrow_mut(|b| *b = buttons);
+        let (mut at, mut size, mut from) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let _ = UpdateLayeredWindow(hwnd(handle), Some(screen), Some(&mut at), Some(&mut size), Some(dc), Some(&mut from), COLORREF(0), Some(&blend), ULW_ALPHA);
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
     }
 }

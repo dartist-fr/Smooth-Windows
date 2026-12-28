@@ -39,6 +39,8 @@ pub enum Key {
     BackToWindows,
     /// Smooth Windows build: hide or show the Smooth bar without quitting.
     ToggleBar,
+    /// Smooth Windows build: the quick-search shortcut (Alt+Space by default).
+    QuickSearch,
     /// Smooth Windows build: a shortcut being chosen in the settings, packed as in
     /// `smooth_core::config::Chord`; 0 means the choice was cancelled (Esc).
     Captured(u32),
@@ -56,6 +58,8 @@ pub static NOTES: AtomicBool = AtomicBool::new(false);
 /// nothing about other keys is kept or logged.
 pub static RESCUE_BACK: AtomicU32 = AtomicU32::new(0);
 pub static RESCUE_TOGGLE: AtomicU32 = AtomicU32::new(0);
+/// Smooth Windows build: the quick-search shortcut, packed the same way.
+pub static SEARCH_SHORTCUT: AtomicU32 = AtomicU32::new(0);
 /// Smooth Windows build: while true, the next key pressed with its modifiers is
 /// reported as `Key::Captured` instead of doing anything else.
 pub static CAPTURE: AtomicBool = AtomicBool::new(false);
@@ -125,6 +129,7 @@ struct Verdict {
 struct On {
     rescue_back: u32,
     rescue_toggle: u32,
+    search_shortcut: u32,
     capture: bool,
     win_only: bool,
     win: bool,
@@ -274,7 +279,7 @@ impl Machine {
                 }
                 return Verdict { swallow: true, mask: down && !was && self.win, key: (down && !was).then_some(Key::Captured(if cancel { 0 } else { packed })) };
             }
-            for (want, key) in [(on.rescue_back, Key::BackToWindows), (on.rescue_toggle, Key::ToggleBar)] {
+            for (want, key) in [(on.rescue_back, Key::BackToWindows), (on.rescue_toggle, Key::ToggleBar), (on.search_shortcut, Key::QuickSearch)] {
                 if want != 0 && packed == want {
                     if down {
                         self.kept |= self.win;
@@ -391,6 +396,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let on = On {
                     rescue_back: RESCUE_BACK.load(Relaxed),
                     rescue_toggle: RESCUE_TOGGLE.load(Relaxed),
+                    search_shortcut: SEARCH_SHORTCUT.load(Relaxed),
                     capture: CAPTURE.load(Relaxed),
                     win_only: WIN_ONLY.load(Relaxed),
                     win: WIN.load(Relaxed),
@@ -482,7 +488,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { rescue_back: 0, rescue_toggle: 0, capture: false, win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { rescue_back: 0, rescue_toggle: 0, search_shortcut: 0, capture: false, win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }

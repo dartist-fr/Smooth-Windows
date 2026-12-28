@@ -143,6 +143,10 @@ pub enum Slide {
     PanelWidth(smooth_core::config::PanelKind),
     /// Smooth Windows build: greatest width of an island in the bar itself.
     IslandWidth(smooth_core::config::IslandWidthKind),
+    /// Smooth Windows build: height of the bar.
+    BarHeight,
+    /// Smooth Windows build: how much icons grow under the pointer.
+    MagnifyStrength,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +264,8 @@ pub enum Act {
     RescueCapture(bool),
     /// Back to the default rescue shortcut: true = back to Windows.
     RescueReset(bool),
+    /// Smooth Windows build: choose the quick-search shortcut by pressing it.
+    SearchCapture,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -465,7 +471,7 @@ pub struct State {
     /// Smooth Windows build: the bar was hidden by hand (shortcut or Rescue page).
     pub bar_hidden: bool,
     /// Smooth Windows build: a rescue shortcut is being chosen by pressing it.
-    pub rescue_capture: Option<bool>,
+    pub rescue_capture: Option<u8>,
     /// Smooth Windows build: what the Rescue page last did, or why it could not.
     pub rescue_msg: Option<String>,
 }

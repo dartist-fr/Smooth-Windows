@@ -276,7 +276,7 @@ impl App {
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
         let windows = match &spot {
-            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
+            Some((Act::App(id), _)) if self.st.cfg.bar.previews && matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
         };
         if self.soft {
@@ -317,7 +317,7 @@ impl App {
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
+            if self.st.cfg.bar.previews && self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
                     self.open_soft(What::Windows(id.clone()), mon, r);
                 }
@@ -563,6 +563,8 @@ impl App {
                 let (_, lo, hi) = kind.bounds();
                 self.set(move |c| c.islands.set(*kind, lo + (hi - lo) * v));
             }
+            Slide::BarHeight => self.set(|c| c.bar.height = (Bar::HEIGHT_MIN + (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN) * v).round()),
+            Slide::MagnifyStrength => self.set(|c| c.bar.magnify_strength = Bar::MAGNIFY_MIN + (Bar::MAGNIFY_MAX - Bar::MAGNIFY_MIN) * v),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -1105,6 +1107,7 @@ impl App {
             // restores the Windows taskbar (see `App::leave`).
             Key::BackToWindows => self.quit(),
             Key::ToggleBar => self.toggle_bar(),
+            Key::QuickSearch => toggle(self, What::Start, false),
             Key::Captured(packed) => self.rescue_captured(packed),
             Key::SwitchDone => {
                 let to = self.st.switch.get(self.st.selected).copied();
@@ -1119,7 +1122,7 @@ impl App {
     /// choose it. Validated here; nothing about the keys is logged.
     fn rescue_captured(&mut self, packed: u32) {
         use smooth_core::config::Chord;
-        let Some(back) = self.st.rescue_capture.take() else { return };
+        let Some(which) = self.st.rescue_capture.take() else { return };
         self.rescue_capture(None);
         if packed == 0 {
             self.st.rescue_msg = Some(tr("Cancelled. The shortcut is unchanged.").into());
@@ -1129,18 +1132,16 @@ impl App {
             self.st.rescue_msg = Some(tr("That combination cannot be used: it needs Ctrl, Alt or Win, and must not be a shortcut Smooth or Windows already uses.").into());
             return;
         };
-        let other = if back { &self.st.cfg.rescue.toggle_bar } else { &self.st.cfg.rescue.back_to_windows };
-        if Chord::parse(other) == Some(chord) {
-            self.st.rescue_msg = Some(tr("That combination is already the other rescue shortcut.").into());
+        let others = [&self.st.cfg.rescue.back_to_windows, &self.st.cfg.rescue.toggle_bar, &self.st.cfg.search.shortcut];
+        if others.iter().enumerate().any(|(i, o)| i as u8 != which && Chord::parse(o) == Some(chord)) {
+            self.st.rescue_msg = Some(tr("That combination is already another Smooth shortcut.").into());
             return;
         }
         let text = chord.text();
-        self.set(|c| {
-            if back {
-                c.rescue.back_to_windows = text.clone();
-            } else {
-                c.rescue.toggle_bar = text.clone();
-            }
+        self.set(|c| match which {
+            0 => c.rescue.back_to_windows = text.clone(),
+            1 => c.rescue.toggle_bar = text.clone(),
+            _ => c.search.shortcut = text.clone(),
         });
         self.st.rescue_msg = Some(format!("{} {}", tr("Shortcut saved:"), chord.label()));
         self.dirty |= topic::VIEW;

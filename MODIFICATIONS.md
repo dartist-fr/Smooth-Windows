@@ -259,6 +259,41 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     fond uni ; décision pure `solid_bar_back` testée
     (`crates/core/src/widgets.rs`).
 
+26. **Première vague d'idées venues d'autres docks** (réimplémentation
+    originale d'après les pages publiques de Glass Dock et de Yadokari,
+    qui ne sont pas open source : aucun code, asset ou design repris) :
+    - **Pastille du haut** : petite pastille en verre centrée en haut de
+      l'écran principal, affichant minuteur, musique en cours, dernière
+      copie (si l'historique du presse-papiers est activé), fichiers de
+      l'étagère, ou l'heure. Clic pour agrandir et contrôles média /
+      pause du minuteur, clic droit pour réduire. Affichage réglable
+      (Réglages → Barre → Pastille du haut : souris en haut par défaut,
+      toujours, jamais), elle part en plein écran. Les appels ne sont
+      pas détectés en tant que tels : un appel ne s'y voit que si
+      Windows le rapporte comme média.
+    - **Recherche rapide** : raccourci global **Alt+Espace** par défaut
+      ouvrant la recherche existante (applications, réglages Smooth et
+      Windows, fichiers si activé, calcul, minuteur), modifiable par
+      capture dans Réglages → Démarrer et recherche, désactivable, sans
+      conflit possible avec les raccourcis de secours. Pas en mode essai
+      ni en jeu.
+    - **Hauteur de barre réglable** (Réglages → Barre, 34–52 px, défaut
+      40, la pilule fait 6 px de plus, bande réservée et fond uni
+      suivent).
+    - **Force de la loupe réglable** (1,1–1,8, défaut 1,4 comme avant ;
+      l'effet loupe lui-même existait déjà en amont).
+    - **Aperçus de fenêtres désactivables** et **voyants micro/caméra
+      désactivables** (les deux existaient déjà en amont, toujours
+      activés par défaut ; détection micro/caméra par le registre
+      Windows / le système audio, comme avant).
+    Config ascendante sw.9, aucun compteur ni télémétrie ajouté.
+    Restent pour les vagues suivantes : fonds animés, paroles plein
+    écran, Alt+Tab en verre, notifications en verre, dossiers
+    d'applications, batteries des périphériques, barre de menu du haut
+    à modules, packs d'icônes, éventail de fenêtres, volume à la
+    molette par application, partage téléphone par QR code, dock sur
+    tous les écrans, icônes du bureau cachées.
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

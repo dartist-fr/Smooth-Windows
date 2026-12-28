@@ -728,7 +728,7 @@ impl App {
             }
             Tick::TrayMenu => self.tray_foreground(true),
             Tick::Desk => {
-                if self.st.cfg.widgets.any_enabled() {
+                if self.st.cfg.widgets.any_enabled() || self.st.cfg.top_pill.mode != smooth_core::config::TopPillMode::Off {
                     // The clock's seconds, the music progress and the PC numbers.
                     self.st.now = util::local_now();
                     self.desk.sync(&self.st, &self.covered, self.visible);
@@ -1350,6 +1350,8 @@ impl App {
         let packed = |s: &str| smooth_core::config::Chord::parse(s).map_or(0, |c| c.pack());
         keys::RESCUE_BACK.store(packed(&self.st.cfg.rescue.back_to_windows), Relaxed);
         keys::RESCUE_TOGGLE.store(packed(&self.st.cfg.rescue.toggle_bar), Relaxed);
+        // Quick search is not a rescue key: not in trial mode, not in a game.
+        keys::SEARCH_SHORTCUT.store(if !self.run.trial && !self.game { packed(&self.st.cfg.search.shortcut) } else { 0 }, Relaxed);
         keys::CAPTURE.store(self.st.rescue_capture.is_some(), Relaxed);
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
@@ -2244,7 +2246,7 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.magnify_strength != now.bar.magnify_strength || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;
@@ -2298,7 +2300,7 @@ impl App {
         self.dirty |= topic::ALL;
     }
     /// Smooth Windows build: start or stop choosing a rescue shortcut by pressing it.
-    pub fn rescue_capture(&mut self, which: Option<bool>) {
+    pub fn rescue_capture(&mut self, which: Option<u8>) {
         self.st.rescue_capture = which;
         self.take_keys();
         self.dirty |= topic::VIEW;
@@ -2366,6 +2368,15 @@ impl App {
                 let v = (self.st.sound.volume + d).clamp(0.0, 1.0);
                 self.st.sound.volume = v;
                 let _ = self.to.audio.send(smooth_platform::audio::Cmd::Volume(v));
+            }
+            DeskEv::TimerPause => {
+                if let Some(t) = &mut self.st.timer {
+                    match t.paused.take() {
+                        Some(left) => t.ends = std::time::Instant::now() + left,
+                        None => t.paused = Some(t.left()),
+                    }
+                }
+                self.dirty |= topic::TIMER;
             }
             DeskEv::Refresh => {}
         }

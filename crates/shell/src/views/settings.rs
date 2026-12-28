@@ -281,6 +281,20 @@ fn rows(l: &mut List, p: Page) {
                 cfg.bar.solid_when_maximized,
                 |c| c.bar.solid_when_maximized ^= true,
             );
+            if let Some(q) = l.row(tr("Bar height"), tr("How tall the islands in the bar are"), 250.0) {
+                let h = cfg.bar.height();
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                l.ui.slider(slider, (h - Bar::HEIGHT_MIN) / (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN), None, tr("Bar height"), Slide::BarHeight);
+                let color = l.ui.c.text;
+                l.ui.right(&format!("{} px", h as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
+            l.section(tr("Top pill"));
+            l.note(tr("A little pill at the top of the screen: what is playing, a timer, the last copy, or what is on the shelf. Click it for the controls."));
+            l.pick(
+                tr("Show the top pill"),
+                "",
+                picks!(cfg.top_pill.mode, top_pill.mode; tr("When the mouse touches the top") => TopPillMode::MouseTop, tr("Always") => TopPillMode::Always, tr("Never") => TopPillMode::Off),
+            );
             l.section(tr("Panel widths"));
             l.note(tr("How wide each panel that opens from the bar is. Changes apply at once."));
             for (kind, name) in [
@@ -346,6 +360,17 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+            if cfg.bar.magnify {
+                if let Some(q) = l.row(tr("Magnify strength"), tr("How much icons grow under the pointer"), 250.0) {
+                    let v = cfg.bar.magnify_strength();
+                    let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                    l.ui.slider(slider, (v - Bar::MAGNIFY_MIN) / (Bar::MAGNIFY_MAX - Bar::MAGNIFY_MIN), None, tr("Magnify strength"), Slide::MagnifyStrength);
+                    let color = l.ui.c.text;
+                    l.ui.right(&format!("{:.1}×", v), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+                }
+            }
+            l.toggle(tr("Window previews"), tr("Pictures of an app's windows while pointing at its icon"), cfg.bar.previews, |c| c.bar.previews ^= true);
+            l.toggle(tr("Microphone and camera lights"), tr("A light in the bar while an app uses them"), cfg.bar.privacy_lights, |c| c.bar.privacy_lights ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
@@ -468,6 +493,24 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            {
+                let waiting = st.rescue_capture == Some(2);
+                let cur = if cfg.search.shortcut.is_empty() { tr("Off").to_string() } else { Chord::parse(&cfg.search.shortcut).map(|c| c.label()).unwrap_or_else(|| cfg.search.shortcut.clone()) };
+                l.buttons2(
+                    tr("Quick search shortcut"),
+                    if waiting { tr("Press the new combination now. Esc cancels.") } else { &cur },
+                    if waiting { tr("Waiting…") } else { tr("Change") },
+                    Act::SearchCapture,
+                    tr("Default"),
+                    Act::Set(Rc::new(|c: &mut Config| c.search.shortcut = "alt+space".into())),
+                );
+                if !cfg.search.shortcut.is_empty() {
+                    l.button(tr("Quick search shortcut"), tr("Turn it off; Win+S still opens search"), tr("Off"), Act::Set(Rc::new(|c: &mut Config| c.search.shortcut.clear())));
+                }
+                if let Some(m) = &st.rescue_msg {
+                    if waiting { l.note(m); }
+                }
+            }
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
@@ -666,7 +709,7 @@ fn rows(l: &mut List, p: Page) {
                 (true, tr("Back to normal Windows"), &back),
                 (false, tr("Hide or show the Smooth bar"), &toggle),
             ] {
-                let waiting = st.rescue_capture == Some(back);
+                let waiting = st.rescue_capture == Some(if back { 0 } else { 1 });
                 l.buttons2(
                     title,
                     if waiting { tr("Press the new combination now. Esc cancels.") } else { cur },

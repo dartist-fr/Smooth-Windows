@@ -421,7 +421,11 @@ impl App {
             Act::RescueToggleBar => self.toggle_bar(),
             Act::RescueCapture(back) => {
                 self.st.rescue_msg = Some(tr("Press the new combination now. Esc cancels.").into());
-                self.rescue_capture(Some(back));
+                self.rescue_capture(Some(if back { 0 } else { 1 }));
+            }
+            Act::SearchCapture => {
+                self.st.rescue_msg = Some(tr("Press the new combination now. Esc cancels.").into());
+                self.rescue_capture(Some(2));
             }
             Act::RescueReset(back) => {
                 self.rescue_capture(None);

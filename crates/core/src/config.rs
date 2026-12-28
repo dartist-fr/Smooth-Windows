@@ -58,6 +58,10 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// Smooth Windows build: when the little pill at the top of the screen shows.
+    TopPillMode { MouseTop, Always, Off }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -150,6 +154,8 @@ pub struct Config {
     pub islands: IslandWidths,
     /// Smooth Windows build: desktop widgets.
     pub widgets: Widgets,
+    /// Smooth Windows build: the little pill at the top of the screen.
+    pub top_pill: TopPill,
 }
 
 /// Smooth Windows build: the way back to normal Windows, and hiding the bar without
@@ -344,6 +350,14 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    /// Smooth Windows build: how much icons grow under the pointer (1.1–1.8).
+    pub magnify_strength: f32,
+    /// Smooth Windows build: height of the bar islands (34–52); the pill is 6 more.
+    pub height: f32,
+    /// Smooth Windows build: pictures of an app's windows while pointing at it.
+    pub previews: bool,
+    /// Smooth Windows build: microphone/camera lights in the status island.
+    pub privacy_lights: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
@@ -373,6 +387,53 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const HEIGHT_MIN: f32 = 34.0;
+    pub const HEIGHT_MAX: f32 = 52.0;
+    pub const HEIGHT_DEFAULT: f32 = 40.0;
+    pub const MAGNIFY_MIN: f32 = 1.1;
+    pub const MAGNIFY_MAX: f32 = 1.8;
+    pub const MAGNIFY_DEFAULT: f32 = 1.4;
+    /// The island height actually used, whatever the file says.
+    pub fn height(&self) -> f32 {
+        if self.height.is_finite() { self.height.clamp(Self::HEIGHT_MIN, Self::HEIGHT_MAX) } else { Self::HEIGHT_DEFAULT }
+    }
+    pub fn magnify_strength(&self) -> f32 {
+        if self.magnify_strength.is_finite() { self.magnify_strength.clamp(Self::MAGNIFY_MIN, Self::MAGNIFY_MAX) } else { Self::MAGNIFY_DEFAULT }
+    }
+}
+
+/// Smooth Windows build: the little pill at the top of the screen. It says
+/// what is playing, a running timer, the last copy or what is on the shelf,
+/// and opens media controls on a click. Original implementation of a
+/// common idea; no code or design taken from other docks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TopPill {
+    pub mode: TopPillMode,
+}
+impl Default for TopPill {
+    fn default() -> Self { Self { mode: TopPillMode::MouseTop } }
+}
+/// What the top pill is showing, most urgent first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopPillFace { Timer, Music, Copy, Shelf, Clock }
+pub fn top_pill_face(timer: bool, music: bool, copy: bool, shelf: bool) -> TopPillFace {
+    match (timer, music, copy, shelf) {
+        (true, ..) => TopPillFace::Timer,
+        (_, true, ..) => TopPillFace::Music,
+        (_, _, true, _) => TopPillFace::Copy,
+        (_, _, _, true) => TopPillFace::Shelf,
+        _ => TopPillFace::Clock,
+    }
+}
+/// Whether the top pill is on screen. Full screen always wins; in
+/// mouse-at-the-top mode it stays while expanded or pointed at.
+pub fn top_pill_shown(mode: TopPillMode, visible: bool, covered: bool, mouse_top: bool, expanded: bool) -> bool {
+    visible && !covered && match mode {
+        TopPillMode::Off => false,
+        TopPillMode::Always => true,
+        TopPillMode::MouseTop => mouse_top || expanded,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -553,6 +614,8 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub engine: Engine,
+    /// Smooth Windows build: global shortcut opening quick search; empty is off.
+    pub shortcut: String,
     pub files: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
@@ -654,6 +717,10 @@ impl Default for Bar {
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
+            magnify_strength: Bar::MAGNIFY_DEFAULT,
+            height: Bar::HEIGHT_DEFAULT,
+            previews: true,
+            privacy_lights: true,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
@@ -677,7 +744,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, shortcut: "alt+space".into(), files: true, recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -745,6 +812,7 @@ impl Config {
             widgets: section(&t, "widgets"),
             panels: section(&t, "panels"),
             islands: section(&t, "islands"),
+            top_pill: section(&t, "top_pill"),
         };
         c.repair();
         c
@@ -779,6 +847,17 @@ impl Config {
         }
         self.rescue.back_to_windows = back.text();
         self.rescue.toggle_bar = toggle.text();
+        self.bar.height = self.bar.height();
+        self.bar.magnify_strength = self.bar.magnify_strength();
+        // Quick search: empty is off; a broken or clashing shortcut falls
+        // back to Alt+Space, unless a rescue shortcut already owns it.
+        if !self.search.shortcut.trim().is_empty() {
+            let want = Chord::parse(&self.search.shortcut).filter(|c| *c != back && *c != toggle);
+            self.search.shortcut = match want {
+                Some(c) => c.text(),
+                None => ["alt+space", "ctrl+alt+space"].iter().filter_map(|d| Chord::parse(d)).find(|d| *d != back && *d != toggle).map(|c| c.text()).unwrap_or_default(),
+            };
+        }
         self.widgets.repair();
         self.panels.repair();
         self.islands.repair();
@@ -960,5 +1039,48 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn sw10_extras_default_clamp_and_round_trip() {
+        // An old (sw.9) config knows none of these: magnify as before,
+        // bar 40 high, previews and privacy lights on, top pill on
+        // mouse-at-the-top, quick search on Alt+Space.
+        let old = Config::parse("[bar]\nhide = \"never\"\n");
+        assert_eq!((old.bar.height, old.bar.magnify_strength), (40.0, 1.4));
+        assert!(old.bar.previews && old.bar.privacy_lights);
+        assert_eq!(old.top_pill.mode, TopPillMode::MouseTop);
+        assert_eq!(old.search.shortcut, "alt+space");
+        assert_eq!(Chord::parse("alt+space").unwrap().label(), "Alt + SPACE");
+        let mut c = Config::default();
+        c.bar.height = 48.0;
+        c.bar.magnify_strength = 1.7;
+        c.bar.previews = false;
+        c.top_pill.mode = TopPillMode::Always;
+        c.search.shortcut = "ctrl+space".into();
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        // Out of bounds clamp; broken values fall back.
+        let wide = Config::parse("[bar]\nheight = 500.0\nmagnify_strength = 9.0\n");
+        assert_eq!((wide.bar.height, wide.bar.magnify_strength), (52.0, 1.8));
+        let tiny = Config::parse("[bar]\nheight = 3.0\nmagnify_strength = 0.5\n");
+        assert_eq!((tiny.bar.height, tiny.bar.magnify_strength), (34.0, 1.1));
+        // Empty shortcut is off; a clash with rescue falls back.
+        assert_eq!(Config::parse("[search]\nshortcut = \"\"\n").search.shortcut, "");
+        assert_eq!(Config::parse("[search]\nshortcut = \"ctrl+alt+w\"\n").search.shortcut, "alt+space");
+        assert_eq!(Config::parse("[search]\nshortcut = \"banana\"\n").search.shortcut, "alt+space");
+    }
+    #[test]
+    fn top_pill_face_and_visibility() {
+        assert_eq!(top_pill_face(true, true, true, true), TopPillFace::Timer);
+        assert_eq!(top_pill_face(false, true, true, true), TopPillFace::Music);
+        assert_eq!(top_pill_face(false, false, true, true), TopPillFace::Copy);
+        assert_eq!(top_pill_face(false, false, false, true), TopPillFace::Shelf);
+        assert_eq!(top_pill_face(false, false, false, false), TopPillFace::Clock);
+        assert!(top_pill_shown(TopPillMode::Always, true, false, false, false));
+        assert!(!top_pill_shown(TopPillMode::Always, true, true, true, true));
+        assert!(!top_pill_shown(TopPillMode::Off, true, false, true, true));
+        assert!(!top_pill_shown(TopPillMode::MouseTop, true, false, false, false));
+        assert!(top_pill_shown(TopPillMode::MouseTop, true, false, true, false));
+        assert!(top_pill_shown(TopPillMode::MouseTop, true, false, false, true));
+        assert!(!top_pill_shown(TopPillMode::Always, false, false, true, true));
     }
 }

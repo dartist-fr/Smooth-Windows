@@ -11,8 +11,11 @@ use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
+#[cfg(test)]
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
+/// Smooth Windows build: the island height chosen in the settings.
+pub fn height(st: &State) -> f32 { st.cfg.bar.height() }
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -55,7 +58,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { pill_height(st) } else { height(st) };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     let mut w = f.x.ceil();
@@ -72,8 +75,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
-        Pill::Toast => 62.0,
-        _ => PILL_H,
+        Pill::Toast => height(st) + 22.0,
+        _ => height(st) + 6.0,
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
@@ -318,11 +321,11 @@ fn status_flow(f: &mut Flow, st: &State, level: u8) {
     }
     let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
     chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-        if !st.in_use.microphone.is_empty() {
+        if st.cfg.bar.privacy_lights && !st.in_use.microphone.is_empty() {
             f.icon(g::MIC, 13.0, c.warn);
             f.gap(7.0);
         }
-        if !st.in_use.camera.is_empty() {
+        if st.cfg.bar.privacy_lights && !st.in_use.camera.is_empty() {
             f.icon(g::CAMERA, 13.0, c.good);
             f.gap(7.0);
         }
@@ -358,7 +361,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::ShowDesktop => return f.add(f.h, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => return status(f, st),
         _ => {}
     }
