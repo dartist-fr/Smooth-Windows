@@ -147,6 +147,10 @@ pub enum Slide {
     BarHeight,
     /// Smooth Windows build: how much icons grow under the pointer.
     MagnifyStrength,
+    /// Smooth Windows build: how big the action displays are.
+    OsdSize,
+    /// Smooth Windows build: how long an action display stays.
+    OsdSeconds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +270,9 @@ pub enum Act {
     RescueReset(bool),
     /// Smooth Windows build: choose the quick-search shortcut by pressing it.
     SearchCapture,
+    /// Smooth Windows build: show an action display now, as set in
+    /// Settings -> Bar -> Action displays, so it can be tried out.
+    OsdPreview,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -363,6 +370,36 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// Smooth Windows build: what the action display (OSD) is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsdKind {
+    Volume,
+    Brightness,
+    Media,
+    Mic,
+}
+
+/// Smooth Windows build: the little display that pops up when the volume,
+/// the brightness, the music or the microphone changes. `frac` is where the
+/// fill is going, `shown` where the animation has got it to; the desk draws
+/// it and clears it once `until` has passed.
+#[derive(Clone, Debug)]
+pub struct Osd {
+    pub kind: OsdKind,
+    pub style: smooth_core::config::OsdStyle,
+    pub frac: f32,
+    pub shown: f32,
+    pub glyph: char,
+    /// The big line: a percentage, a title, On/Off.
+    pub text: String,
+    /// The small line under it, often empty.
+    pub sub: String,
+    pub born: Instant,
+    /// When the fill was last moved, for the animation step.
+    pub at: Instant,
+    pub until: Instant,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -430,6 +467,8 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// Smooth Windows build: the action display now on screen, if any.
+    pub osd: Option<Osd>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -522,6 +561,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            osd: None,
             tray: vec![],
             weather: None,
             towns: vec![],

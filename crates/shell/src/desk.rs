@@ -357,10 +357,15 @@ pub struct Desk {
     handles: HashMap<WidgetKind, isize>,
     top: Option<isize>,
     top_registered: bool,
+    /// Smooth Windows build: the action display window, and whether it is
+    /// on screen right now (so hiding it is not repeated every repaint).
+    osd: Option<isize>,
+    osd_registered: bool,
+    osd_shown: bool,
 }
 impl Default for Desk {
     fn default() -> Self {
-        Self { registered: false, handles: HashMap::new(), top: None, top_registered: false }
+        Self { registered: false, handles: HashMap::new(), top: None, top_registered: false, osd: None, osd_registered: false, osd_shown: false }
     }
 }
 
@@ -466,6 +471,10 @@ impl Desk {
         self.sync_top(st, covered, visible);
     }
     pub fn destroy_all(&mut self) {
+        if let Some(handle) = self.osd.take() {
+            unsafe { let _ = DestroyWindow(hwnd(handle)); }
+            self.osd_shown = false;
+        }
         if let Some(handle) = self.top.take() {
             unsafe { let _ = DestroyWindow(hwnd(handle)); }
         }
@@ -488,11 +497,118 @@ fn colorref(c: Color) -> COLORREF {
     COLORREF(q(c.r) | q(c.g) << 8 | q(c.b) << 16)
 }
 
+/// Smooth Windows build: GDI shapes have no antialiasing, so a layered
+/// window is painted in two passes (see `render_layered`). The shapes pass
+/// draws at `SS` times the size and is box-filtered down, which antialiases
+/// every edge; the text pass then draws at the real size on the reduced
+/// picture, so ClearType stays sharp instead of being blurred by the
+/// reduction. Coordinates handed to a `Canvas` are always the logical
+/// (window) ones, in both passes, so layout, buttons and dragging do not
+/// change. One cost: anything a shape was meant to paint *over* text now
+/// sits under it; no widget does that (fills come before their labels).
+///
+/// Alpha: GDI solid brushes, pens and text ignore `Color::a`, so a palette
+/// colour such as `card` (white at 0.065 on dark glass, 0.46 on light),
+/// `track`, `rim`, `line`, `dim` or `faint` used to come out solid white
+/// or black. Every `Canvas` primitive therefore composites a colour with
+/// alpha over the real pixels already in the bitmap — the tinted blurred
+/// wallpaper, a card under a sparkline, a photo under the resize grip —
+/// instead of flattening it over `pal.solid` the way the action display
+/// used to. See `Canvas::with_alpha`. Opaque colours keep the plain GDI
+/// path, so layout, buttons and dragging are untouched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Shapes,
+    Text,
+}
+const SS: i32 = 2;
+
 struct Canvas {
     dc: HDC,
     w: i32,
     h: i32,
     scale: f32,
+    /// Coordinate multiplier of this pass: `SS` for shapes, 1 for text.
+    ss: i32,
+    pass: Pass,
+    /// The DIB section behind `dc`, top-down BGRA, `bw`×`bh` device
+    /// pixels: what alpha colours are composited over. Owned by
+    /// `render_layered`, valid for the whole paint call.
+    bits: *mut u8,
+    bw: i32,
+    bh: i32,
+}
+impl Canvas {
+    fn q(&self, v: i32) -> i32 {
+        v * self.ss
+    }
+    /// Draw with a colour that may carry alpha, composited over whatever
+    /// is already painted under it.
+    ///
+    /// GDI only draws solid, so the trick is: snapshot the destination
+    /// box (device pixels, callers pad it a little for pen overhang),
+    /// let GDI draw the colour solid, then blend every pixel of the box
+    /// back towards the snapshot by the colour's alpha:
+    /// `out = a·drawn + (1-a)·before`. Pixels the drawing did not touch
+    /// come out unchanged, pixels it covered fully come out as the
+    /// colour over the real background at that spot, and partly covered
+    /// pixels keep their coverage scaled by `a` — for a shape that
+    /// coverage is the supersampling (binary at `SS`×, antialiased by
+    /// the box reduction), for text it is the glyph coverage, ClearType
+    /// subpixels included, since the blend is per channel. Overlapping
+    /// pieces drawn inside one call (the discs of an arc or a sparkline)
+    /// composite once, as a union, instead of darkening where they
+    /// overlap; separate calls composite in order, over each other.
+    ///
+    /// Cost, only for alpha colours: one copy of the box and one pass
+    /// over it. The dearest are the rim and the five shadow rings, whose
+    /// box is the whole widget at `SS`×; a usual 300×200 widget copies
+    /// 240k pixels six times once a second, and even a 900×900 one stays
+    /// in the same few-milliseconds range as the reduction it already
+    /// pays for. The alpha byte is left alone: the background is opaque
+    /// and `render_layered` recomputes transparency at the end (in the
+    /// luma style the brightness is the alpha, and blending over the
+    /// black ground is exactly the premultiplication it wants).
+    fn with_alpha<T>(&self, x: i32, y: i32, w: i32, h: i32, c: Color, draw: impl FnOnce() -> T) -> T {
+        let a = c.a.clamp(0.0, 1.0);
+        if a >= 0.999 || self.bits.is_null() {
+            return draw();
+        }
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.bw), (y + h).min(self.bh));
+        if x1 <= x0 || y1 <= y0 {
+            return draw();
+        }
+        let (bw, cols, rows) = (self.bw as usize, (x1 - x0) as usize, (y1 - y0) as usize);
+        let mut before = vec![0u8; rows * cols * 4];
+        unsafe {
+            // GDI must have finished writing the DIB before it is read,
+            // and again before the drawn result is blended.
+            let _ = GdiFlush();
+            for row in 0..rows {
+                std::ptr::copy_nonoverlapping(
+                    self.bits.add(((y0 as usize + row) * bw + x0 as usize) * 4),
+                    before.as_mut_ptr().add(row * cols * 4),
+                    cols * 4,
+                );
+            }
+        }
+        let out = draw();
+        unsafe {
+            let _ = GdiFlush();
+            for row in 0..rows {
+                let dst = self.bits.add(((y0 as usize + row) * bw + x0 as usize) * 4);
+                for px in 0..cols {
+                    for k in 0..3 {
+                        let i = (row * cols + px) * 4 + k;
+                        let drawn = *dst.add(px * 4 + k) as f32;
+                        *dst.add(px * 4 + k) = (a * drawn + (1.0 - a) * before[i] as f32).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 impl Canvas {
     fn font(&self, size: f32, weight: i32, family: &str) -> HFONT {
@@ -521,10 +637,12 @@ impl Canvas {
         self.text_font(s, x, y, w, h, size, weight, c, align, "Segoe UI");
     }
     fn text_font(&self, s: &str, x: i32, y: i32, w: i32, h: i32, size: f32, weight: i32, c: Color, align: u32, family: &str) {
-        if s.is_empty() || w <= 0 || h <= 0 {
+        if self.pass != Pass::Text || s.is_empty() || w <= 0 || h <= 0 {
             return;
         }
-        unsafe {
+        // `dim`/`faint` text composites over the glass (or card, or
+        // photo) actually under the glyphs, not solid white/black.
+        self.with_alpha(x - 4, y - 4, w + 8, h + 8, c, || unsafe {
             let font = self.font(size, weight, family);
             let old = SelectObject(self.dc, font.into());
             SetTextColor(self.dc, colorref(c));
@@ -538,14 +656,14 @@ impl Canvas {
             DrawTextW(self.dc, &mut text, &mut r, flags);
             SelectObject(self.dc, old);
             let _ = DeleteObject(font.into());
-        }
+        })
     }
     /// Wrapped text, top aligned. Returns the height used.
     fn para(&self, s: &str, x: i32, y: i32, w: i32, h: i32, size: f32, c: Color) -> i32 {
-        if w <= 0 || h <= 0 {
+        if self.pass != Pass::Text || w <= 0 || h <= 0 {
             return 0;
         }
-        unsafe {
+        self.with_alpha(x - 4, y - 4, w + 8, h + 8, c, || unsafe {
             let font = self.font(size, 400, "Segoe UI");
             let old = SelectObject(self.dc, font.into());
             SetTextColor(self.dc, colorref(c));
@@ -555,13 +673,15 @@ impl Canvas {
             SelectObject(self.dc, old);
             let _ = DeleteObject(font.into());
             used
-        }
+        })
     }
     fn fill(&self, x: i32, y: i32, w: i32, h: i32, radius: i32, c: Color) {
-        if w <= 0 || h <= 0 {
+        if self.pass != Pass::Shapes || w <= 0 || h <= 0 {
             return;
         }
-        unsafe {
+        let (x, y, w, h, radius) = (self.q(x), self.q(y), self.q(w), self.q(h), self.q(radius));
+        // `card`/`track` fills composite over the glass under them.
+        self.with_alpha(x - 4, y - 4, w + 8, h + 8, c, || unsafe {
             let brush = CreateSolidBrush(colorref(c));
             let pen = CreatePen(PS_SOLID, 1, colorref(c));
             let (ob, op) = (SelectObject(self.dc, brush.into()), SelectObject(self.dc, pen.into()));
@@ -574,20 +694,39 @@ impl Canvas {
             SelectObject(self.dc, op);
             let _ = DeleteObject(brush.into());
             let _ = DeleteObject(pen.into());
-        }
+        })
     }
     fn ring(&self, x: i32, y: i32, w: i32, h: i32, radius: i32, c: Color) {
-        unsafe {
-            let pen = CreatePen(PS_SOLID, 1, colorref(c));
+        if self.pass != Pass::Shapes {
+            return;
+        }
+        let (x, y, w, h, radius) = (self.q(x), self.q(y), self.q(w), self.q(h), self.q(radius));
+        // The `rim` and the `line` shadow rings composite over the
+        // glass and whatever content they cross at the edge.
+        self.with_alpha(x - 4, y - 4, w + 8, h + 8, c, || unsafe {
+            let pen = CreatePen(PS_SOLID, self.ss, colorref(c));
             let op = SelectObject(self.dc, pen.into());
             let ob = SelectObject(self.dc, GetStockObject(NULL_BRUSH));
             let _ = RoundRect(self.dc, x, y, x + w, y + h, radius * 2, radius * 2);
             SelectObject(self.dc, ob);
             SelectObject(self.dc, op);
             let _ = DeleteObject(pen.into());
-        }
+        })
     }
     fn circle(&self, cx: i32, cy: i32, r: i32, c: Color) {
+        if self.pass != Pass::Shapes {
+            return;
+        }
+        let (dcx, dcy, dr) = (self.q(cx), self.q(cy), self.q(r).max(1));
+        // The `faint` resize grip and the pill's `dim` dot composite
+        // over the glass (or the photo) under them.
+        self.with_alpha(dcx - dr - 4, dcy - dr - 4, dr * 2 + 8, dr * 2 + 8, c, || self.circle_solid(cx, cy, r, c))
+    }
+    /// The disc itself, solid: `circle` composites it when the colour
+    /// carries alpha, and `spark` draws many of them inside one
+    /// compositing so their overlaps do not double up.
+    fn circle_solid(&self, cx: i32, cy: i32, r: i32, c: Color) {
+        let (cx, cy, r) = (self.q(cx), self.q(cy), self.q(r).max(1));
         unsafe {
             let brush = CreateSolidBrush(colorref(c));
             let pen = CreatePen(PS_SOLID, 1, colorref(c));
@@ -599,7 +738,46 @@ impl Canvas {
             let _ = DeleteObject(pen.into());
         }
     }
-    /// A labelled share bar: name, track, value.
+    /// A thick arc with round ends, for the action display's ring. Angles
+    /// are degrees from the top, clockwise. Drawn as a row of overlapping
+    /// discs: GDI's own Arc has square ends and no antialiasing, while the
+    /// discs inherit the supersampling of the shapes pass.
+    fn arc(&self, cx: f32, cy: f32, r: f32, width: f32, from: f32, sweep: f32, c: Color) {
+        if self.pass != Pass::Shapes || sweep <= 0.0 || r <= 0.0 {
+            return;
+        }
+        let steps = ((r * sweep.to_radians()) / 1.25).ceil().clamp(2.0, 720.0) as i32;
+        // The whole arc composites once (its discs overlap), over the
+        // glass under it: the action display's `track` ring.
+        let e = (r + width / 2.0) * self.ss as f32;
+        let (bx, by) = ((cx * self.ss as f32 - e).floor() as i32 - 4, (cy * self.ss as f32 - e).floor() as i32 - 4);
+        let side = (2.0 * e).ceil() as i32 + 8;
+        self.with_alpha(bx, by, side, side, c, || unsafe {
+            // Discs placed in supersampled coordinates, not rounded to
+            // whole logical pixels first, so the ring's edge does not
+            // wobble.
+            let brush = CreateSolidBrush(colorref(c));
+            let pen = CreatePen(PS_SOLID, 1, colorref(c));
+            let (ob, op) = (SelectObject(self.dc, brush.into()), SelectObject(self.dc, pen.into()));
+            let rr = (width / 2.0 * self.ss as f32).max(1.0);
+            for i in 0..=steps {
+                let a = (from + sweep * i as f32 / steps as f32).to_radians();
+                let (px, py) = ((cx + r * a.sin()) * self.ss as f32, (cy - r * a.cos()) * self.ss as f32);
+                let _ = Ellipse(self.dc, (px - rr).round() as i32, (py - rr).round() as i32, (px + rr).round() as i32, (py + rr).round() as i32);
+            }
+            SelectObject(self.dc, ob);
+            SelectObject(self.dc, op);
+            let _ = DeleteObject(brush.into());
+            let _ = DeleteObject(pen.into());
+        })
+    }
+    /// One glyph of the system icon font, centred in a box.
+    fn glyph(&self, g: char, x: i32, y: i32, w: i32, h: i32, size: f32, c: Color) {
+        self.text_font(&g.to_string(), x, y, w, h, size, 400, c, 1, "Segoe Fluent Icons");
+    }
+    /// A labelled share bar: name, track, value. The `dim` label and
+    /// the `track` fill carry alpha and composite through `text`/`fill`;
+    /// the value and the filled share are opaque.
     fn gauge(&self, label: &str, frac: f32, value: &str, x: i32, y: i32, w: i32, pal: &smooth_core::color::Palette) {
         let s = self.scale;
         self.text(label, x, y, (70.0 * s) as i32, (20.0 * s) as i32, 12.0, 600, pal.dim, 0);
@@ -617,27 +795,33 @@ impl Canvas {
     }
     /// A small history graph: values 0..=1, oldest first.
     fn spark(&self, values: &[f32], x: i32, y: i32, w: i32, h: i32, c: Color) {
-        if values.len() < 2 || w <= 4 || h <= 4 { return; }
-        let step = w as f32 / (values.len() - 1) as f32;
-        for (i, v) in values.iter().enumerate() {
-            let px = x + (i as f32 * step) as i32;
-            let py = y + h - (v.clamp(0.0, 1.0) * h as f32) as i32;
-            self.circle(px, py, 1, c);
-            if i > 0 {
-                let prev = values[i - 1];
-                let qx = x + ((i - 1) as f32 * step) as i32;
-                let qy = y + h - (prev.clamp(0.0, 1.0) * h as f32) as i32;
-                for t in 1..4 {
-                    self.circle(qx + (px - qx) * t / 4, qy + (py - qy) * t / 4, 1, c);
+        if self.pass != Pass::Shapes || values.len() < 2 || w <= 4 || h <= 4 { return; }
+        // One compositing for the whole line: the memory sparkline is
+        // `dim` over the `card` under it, and its overlapping discs must
+        // not brighten where they cross.
+        self.with_alpha(self.q(x) - 4, self.q(y) - 4, self.q(w) + 8, self.q(h) + 8, c, || {
+            let step = w as f32 / (values.len() - 1) as f32;
+            for (i, v) in values.iter().enumerate() {
+                let px = x + (i as f32 * step) as i32;
+                let py = y + h - (v.clamp(0.0, 1.0) * h as f32) as i32;
+                self.circle_solid(px, py, 1, c);
+                if i > 0 {
+                    let prev = values[i - 1];
+                    let qx = x + ((i - 1) as f32 * step) as i32;
+                    let qy = y + h - (prev.clamp(0.0, 1.0) * h as f32) as i32;
+                    for t in 1..4 {
+                        self.circle_solid(qx + (px - qx) * t / 4, qy + (py - qy) * t / 4, 1, c);
+                    }
                 }
             }
-        }
+        })
     }
     /// A picture, cropped to fill the box.
     fn picture(&self, p: &Pixels, x: i32, y: i32, w: i32, h: i32) {
-        if p.w == 0 || p.h == 0 || w <= 0 || h <= 0 {
+        if self.pass != Pass::Shapes || p.w == 0 || p.h == 0 || w <= 0 || h <= 0 {
             return;
         }
+        let (x, y, w, h) = (self.q(x), self.q(y), self.q(w), self.q(h));
         // Source rectangle with the box's shape, from the middle.
         let (sw, sh) = (p.w as i32, p.h as i32);
         let (mut cw, mut ch) = (sw, sh);
@@ -739,21 +923,161 @@ fn glass_pixels(st: &State, x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
     }
     GLASS.with_borrow(|g| {
         let (_, _, _, pic) = g.as_ref()?;
-        // Crop the widget's share of the quarter-size picture, scaled back up.
+        // Crop the widget's share of the quarter-size picture, scaled back
+        // up with bilinear interpolation: nearest-neighbour (the old crop)
+        // showed 4-pixel steps in the frosted glass.
         let (kx, ky) = (pic.w as f32 / mon.w as f32, pic.h as f32 / mon.h as f32);
-        let (sx, sy) = (((x - mon.x) as f32 * kx) as i32, ((y - mon.y) as f32 * ky) as i32);
-        let (cw, ch) = (((w as f32 * kx) as i32).max(1), ((h as f32 * ky) as i32).max(1));
+        let (pw, ph) = (pic.w as i32, pic.h as i32);
+        let at = |px: i32, py: i32, k: usize| pic.bgra[((py.clamp(0, ph - 1) * pw + px.clamp(0, pw - 1)) * 4) as usize + k] as f32;
         let mut out = Vec::with_capacity((w * h * 4) as usize);
         for row in 0..h {
-            let py = (sy + row * ch / h.max(1)).clamp(0, pic.h as i32 - 1) as u32;
+            let fy = (y + row) as f32 * ky + (ky - 1.0) / 2.0 - mon.y as f32 * ky;
+            let (y0, ty) = (fy.floor() as i32, fy - fy.floor());
             for col in 0..w {
-                let px = (sx + col * cw / w.max(1)).clamp(0, pic.w as i32 - 1) as u32;
-                let at = ((py * pic.w + px) * 4) as usize;
-                out.extend_from_slice(&pic.bgra[at..at + 4]);
+                let fx = (x + col) as f32 * kx + (kx - 1.0) / 2.0 - mon.x as f32 * kx;
+                let (x0, tx) = (fx.floor() as i32, fx - fx.floor());
+                for k in 0..4 {
+                    let v = (at(x0, y0, k) * (1.0 - tx) + at(x0 + 1, y0, k) * tx) * (1.0 - ty)
+                        + (at(x0, y0 + 1, k) * (1.0 - tx) + at(x0 + 1, y0 + 1, k) * tx) * ty;
+                    out.push(v.round().clamp(0.0, 255.0) as u8);
+                }
             }
         }
         Some(Pixels { w: w as u32, h: h as u32, bgra: out })
     })
+}
+
+/// Paint one layered window and put it on screen at (x, y), w×h.
+///
+/// The background and the shapes are drawn into a bitmap `SS` times bigger,
+/// box-filtered down (premultiplication happens once, at the end, on the
+/// reduced picture, so the filter itself works on plain colours), then the
+/// text is drawn at the real size over it. Colours with alpha composite
+/// over the pixels under them in both passes (`Canvas::with_alpha`), so
+/// the filter and the text both work on the glass as it really looks at
+/// that spot, tinted wallpaper included. Rounded corners get a
+/// signed-distance coverage instead of the old in/out test, so the edge
+/// fades over one pixel instead of stair-stepping. `alpha` is the window's
+/// whole opacity (widget setting × any fade). With `luma`, there is no
+/// background at all: the caller paints on black and the brightness of what
+/// it painted becomes the alpha (the Minimal action display).
+///
+/// Cost, once a second per widget: a 4× bitmap, its fill, and one pass over
+/// it to reduce. A big 900×900 widget is 3.2M supersampled pixels, a few
+/// milliseconds; a usual 300×200 one is 240k, well under a millisecond of
+/// filtering. `SS` = 2 rather than 3 keeps that at 4× instead of 9× the
+/// pixels for an edge that is already smooth.
+fn render_layered(
+    handle: isize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    scale: f32,
+    radius: f32,
+    alpha: f32,
+    luma: bool,
+    fill_bg: &dyn Fn(&mut [u8]),
+    paint: &dyn Fn(&Canvas, &mut Vec<(i32, i32, i32, i32, Btn)>),
+) -> Vec<(i32, i32, i32, i32, Btn)> {
+    let mut buttons = vec![];
+    if w <= 0 || h <= 0 {
+        return buttons;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        let make = |bw: i32, bh: i32| -> Option<(HDC, HBITMAP, HGDIOBJ, *mut u8)> {
+            let dc = CreateCompatibleDC(Some(screen));
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+                ..Default::default()
+            };
+            match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) => {
+                    let old = SelectObject(dc, bmp.into());
+                    SetBkMode(dc, TRANSPARENT);
+                    Some((dc, bmp, old, bits as *mut u8))
+                }
+                Err(_) => {
+                    let _ = DeleteDC(dc);
+                    None
+                }
+            }
+        };
+        let (big, small) = (make(w * SS, h * SS), make(w, h));
+        let (Some(big), Some(small)) = (big, small) else {
+            for made in [big, small].into_iter().flatten() {
+                SelectObject(made.0, made.2);
+                let _ = DeleteObject(made.1.into());
+                let _ = DeleteDC(made.0);
+            }
+            ReleaseDC(None, screen);
+            return buttons;
+        };
+        // Background, then the shapes pass at SS times the size.
+        fill_bg(std::slice::from_raw_parts_mut(big.3, (w * SS * h * SS * 4) as usize));
+        let cv = Canvas { dc: big.0, w, h, scale, ss: SS, pass: Pass::Shapes, bits: big.3, bw: w * SS, bh: h * SS };
+        paint(&cv, &mut vec![]);
+        // Reduce: a plain 2×2 box filter (SS is 2), colours only.
+        {
+            let src = std::slice::from_raw_parts(big.3, (w * SS * h * SS * 4) as usize);
+            let dst = std::slice::from_raw_parts_mut(small.3, (w * h * 4) as usize);
+            let bw = (w * SS) as usize;
+            for row in 0..h as usize {
+                for col in 0..w as usize {
+                    let at = ((row * SS as usize) * bw + col * SS as usize) * 4;
+                    let out = (row * w as usize + col) * 4;
+                    for k in 0..3 {
+                        let sum = src[at + k] as u32 + src[at + 4 + k] as u32 + src[at + bw * 4 + k] as u32 + src[at + bw * 4 + 4 + k] as u32;
+                        dst[out + k] = ((sum + 2) / 4) as u8;
+                    }
+                    dst[out + 3] = 255;
+                }
+            }
+        }
+        // The text pass, at the real size, over the reduced picture.
+        let cv = Canvas { dc: small.0, w, h, scale, ss: 1, pass: Pass::Text, bits: small.3, bw: w, bh: h };
+        paint(&cv, &mut buttons);
+        // Corners and transparency, premultiplied for the compositor.
+        {
+            let px = std::slice::from_raw_parts_mut(small.3, (w * h * 4) as usize);
+            let r = radius.clamp(0.0, (w.min(h) as f32) / 2.0);
+            let (hx, hy) = (w as f32 / 2.0, h as f32 / 2.0);
+            for row in 0..h {
+                for col in 0..w {
+                    let i = ((row * w + col) * 4) as usize;
+                    let a = if luma {
+                        // Painted on black: brightness is the coverage, and
+                        // the colour is already premultiplied by it.
+                        px[i].max(px[i + 1]).max(px[i + 2]) as f32 * alpha
+                    } else {
+                        let (qx, qy) = ((col as f32 + 0.5 - hx).abs() - (hx - r), (row as f32 + 0.5 - hy).abs() - (hy - r));
+                        let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                        255.0 * alpha * (0.5 - d).clamp(0.0, 1.0)
+                    };
+                    let a = a.clamp(0.0, 255.0);
+                    // On black the colour is premultiplied already; only
+                    // the fade still applies to it.
+                    let f = if luma { alpha } else { a / 255.0 };
+                    for k in 0..3 {
+                        px[i + k] = (px[i + k] as f32 * f).round() as u8;
+                    }
+                    px[i + 3] = a.round() as u8;
+                }
+            }
+        }
+        let (mut at, mut size, mut from) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let _ = UpdateLayeredWindow(hwnd(handle), Some(screen), Some(&mut at), Some(&mut size), Some(small.0), Some(&mut from), COLORREF(0), Some(&blend), ULW_ALPHA);
+        for (dc, bmp, old, _) in [big, small] {
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+        }
+        ReleaseDC(None, screen);
+    }
+    buttons
 }
 
 fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
@@ -764,74 +1088,48 @@ fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
         pal_owned.accent = Color { r, g, b, a: 1.0 };
     }
     let pal = &pal_owned;
-    unsafe {
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(Some(screen));
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0);
-        let Ok(bmp) = bmp else {
-            let _ = DeleteDC(dc);
-            ReleaseDC(None, screen);
-            return;
-        };
-        let old = SelectObject(dc, bmp.into());
-        SetBkMode(dc, TRANSPARENT);
-        // The glass itself: blurred wallpaper under a tint, like the bar.
-        // A note's own colour tints the whole widget.
-        let (wx, wy) = WINS.with_borrow(|wins| wins.get(&handle).map(|s| (s.x, s.y)).unwrap_or((0, 0)));
-        let glass = if kind == WidgetKind::Photo { None } else { glass_pixels(st, wx, wy, w, h) };
-        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        let note_tint = if kind == WidgetKind::Notes {
-            st.cfg.widgets.notes_list.get(st.cfg.widgets.note_index).and_then(|n| parse_tint(&n.color))
-        } else { None };
-        let bg = match note_tint {
-            Some((r, g, b)) => Color { r, g, b, a: 1.0 },
-            None => pal.solid,
-        };
-        let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
-        match &glass {
-            Some(g) if g.bgra.len() == px.len() => {
-                // Tint share grows with opacity; the rest is frosted desktop.
-                let t = 0.35 + 0.5 * cfg.opacity.unwrap_or(st.cfg.widgets.opacity).clamp(0.35, 1.0);
-                for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
-                    *p = [
-                        (src[0] as f32 * (1.0 - t) + bb as f32 * t) as u8,
-                        (src[1] as f32 * (1.0 - t) + bgc as f32 * t) as u8,
-                        (src[2] as f32 * (1.0 - t) + br as f32 * t) as u8,
-                        255,
-                    ];
-                }
-            }
-            _ => {
-                for p in px.as_chunks_mut::<4>().0 {
-                    *p = [bb, bgc, br, 255];
-                }
+    let (wx, wy) = WINS.with_borrow(|wins| wins.get(&handle).map(|s| (s.x, s.y)).unwrap_or((0, 0)));
+    // The glass itself: blurred wallpaper under a tint, like the bar, at the
+    // supersampled size so the reduction has something to smooth.
+    let glass = if kind == WidgetKind::Photo { None } else { glass_pixels(st, wx, wy, w * SS, h * SS) };
+    let note_tint = if kind == WidgetKind::Notes {
+        st.cfg.widgets.notes_list.get(st.cfg.widgets.note_index).and_then(|n| parse_tint(&n.color))
+    } else { None };
+    let bg = match note_tint {
+        Some((r, g, b)) => Color { r, g, b, a: 1.0 },
+        None => pal.solid,
+    };
+    let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
+    let opacity = cfg.opacity.unwrap_or(st.cfg.widgets.opacity).clamp(0.35, 1.0);
+    let fill_bg = |px: &mut [u8]| match &glass {
+        Some(g) if g.bgra.len() == px.len() => {
+            // Tint share grows with opacity; the rest is frosted desktop.
+            let t = 0.35 + 0.5 * opacity;
+            for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
+                *p = [
+                    (src[0] as f32 * (1.0 - t) + bb as f32 * t) as u8,
+                    (src[1] as f32 * (1.0 - t) + bgc as f32 * t) as u8,
+                    (src[2] as f32 * (1.0 - t) + br as f32 * t) as u8,
+                    255,
+                ];
             }
         }
-        let scale = ((GetDpiForWindow(hwnd(handle)) as f32 / 96.0).clamp(0.75, 3.0) * cfg.text_scale).clamp(0.6, 4.0);
-        let cv = Canvas { dc, w, h, scale };
-        let mut buttons: Vec<(i32, i32, i32, i32, Btn)> = vec![];
+        _ => {
+            for p in px.as_chunks_mut::<4>().0 {
+                *p = [bb, bgc, br, 255];
+            }
+        }
+    };
+    let scale = ((unsafe { GetDpiForWindow(hwnd(handle)) } as f32 / 96.0).clamp(0.75, 3.0) * cfg.text_scale).clamp(0.6, 4.0);
+    let locked = st.cfg.widgets.locked;
+    let paint = |cv: &Canvas, buttons: &mut Vec<(i32, i32, i32, i32, Btn)>| {
         // Soft shadow along the bottom and right edges, inside the window.
         for i in 0..5 {
-            let shade = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-            let _ = shade;
             cv.ring(i, i + 2, w - i * 2, h - i * 2 - 2, RADIUS, pal.line);
         }
-        content(st, kind, &cv, &mut buttons, pal);
+        content(st, kind, cv, buttons, pal);
         cv.ring(0, 0, w, h, RADIUS, pal.rim);
-        if !st.cfg.widgets.locked {
+        if !locked {
             // The resize grip, bottom right.
             for i in 0..3 {
                 let o = 6 + i * 5;
@@ -839,42 +1137,13 @@ fn draw(st: &State, kind: WidgetKind, handle: isize, w: i32, h: i32) {
                 cv.circle(w - 6, h - o, 1, pal.faint);
             }
         }
-        // Rounded corners and transparency, premultiplied for the compositor.
-        let alpha = (cfg.opacity.unwrap_or(st.cfg.widgets.opacity).clamp(0.35, 1.0) * 255.0).round() as u32;
-        let r = RADIUS as f32;
-        for y in 0..h {
-            for x in 0..w {
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let cx = fx.clamp(r, w as f32 - r);
-                let cy = fy.clamp(r, h as f32 - r);
-                let inside = (fx - cx).powi(2) + (fy - cy).powi(2) <= r * r;
-                let i = ((y * w + x) * 4) as usize;
-                if inside {
-                    for k in 0..3 {
-                        px[i + k] = (px[i + k] as u32 * alpha / 255) as u8;
-                    }
-                    px[i + 3] = alpha as u8;
-                } else {
-                    px[i..i + 4].fill(0);
-                }
-            }
+    };
+    let buttons = render_layered(handle, wx, wy, w, h, scale, RADIUS as f32, opacity, false, &fill_bg, &paint);
+    WINS.with_borrow_mut(|wins| {
+        if let Some(s) = wins.get_mut(&handle) {
+            s.buttons = buttons;
         }
-        WINS.with_borrow_mut(|wins| {
-            if let Some(s) = wins.get_mut(&handle) {
-                s.buttons = buttons;
-            }
-        });
-        let (mut at, mut size, mut from) = (POINT { x: 0, y: 0 }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
-        if let Some(s) = WINS.with_borrow(|wins| wins.get(&handle).map(|s| (s.x, s.y))) {
-            at = POINT { x: s.0, y: s.1 };
-        }
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let _ = UpdateLayeredWindow(hwnd(handle), Some(screen), Some(&mut at), Some(&mut size), Some(dc), Some(&mut from), COLORREF(0), Some(&blend), ULW_ALPHA);
-        SelectObject(dc, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(dc);
-        ReleaseDC(None, screen);
-    }
+    });
 }
 
 fn content(st: &State, kind: WidgetKind, cv: &Canvas, buttons: &mut Vec<(i32, i32, i32, i32, Btn)>, pal: &smooth_core::color::Palette) {
@@ -1161,7 +1430,6 @@ const TOP_CLASS: PCWSTR = w!("SmoothTopPill");
 thread_local! {
     static TOP_EXPANDED: RefCell<bool> = const { RefCell::new(false) };
     static TOP_BUTTONS: RefCell<Vec<(i32, i32, i32, i32, Btn)>> = const { RefCell::new(Vec::new()) };
-    static TOP_RECT: RefCell<(i32, i32, i32, i32)> = const { RefCell::new((0, 0, 0, 0)) };
 }
 
 unsafe extern "system" fn top_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -1250,18 +1518,11 @@ impl Desk {
         let mon = smooth_platform::util::monitors().into_iter().find(|m| m.primary);
         let Some(mon) = mon else { return };
         let expanded = TOP_EXPANDED.with_borrow(|v| *v);
-        let (mut cx, mut cy) = (0, 0);
-        unsafe {
-            let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_ok() {
-                (cx, cy) = (pt.x, pt.y);
-            }
-        }
-        let (rx, ry, rw, rh) = TOP_RECT.with_borrow(|v| *v);
-        let over = cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh;
-        let mouse_top = cy <= mon.y + 2 && cx >= mon.x + mon.w / 2 - 260 && cx <= mon.x + mon.w / 2 + 260 || over;
+        // The pill no longer appears when the mouse touches the top of the
+        // screen: that mode is migrated to Off in the config, and nothing
+        // here watches the pointer any more. Always, or never.
         let covered_here = st.cfg.bar.hide_fullscreen && covered.contains(&mon.id);
-        let show = smooth_core::config::top_pill_shown(st.cfg.top_pill.mode, visible, covered_here, mouse_top, expanded);
+        let show = smooth_core::config::top_pill_shown(st.cfg.top_pill.mode, visible, covered_here, false, expanded);
         if !show {
             if let Some(handle) = self.top {
                 unsafe { let _ = ShowWindow(hwnd(handle), SW_HIDE); }
@@ -1283,7 +1544,6 @@ impl Desk {
             ((base * scale) as i32, (40.0 * scale) as i32)
         };
         let (x, y) = (mon.x + (mon.w - w) / 2, mon.y + (8.0 * scale) as i32);
-        TOP_RECT.with_borrow_mut(|v| *v = (x, y, w, h));
         unsafe {
             let _ = SetWindowPos(hwnd(handle), Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
@@ -1294,37 +1554,22 @@ impl Desk {
 fn draw_top(st: &State, handle: isize, x: i32, y: i32, w: i32, h: i32, scale: f32, face: smooth_core::config::TopPillFace, title: &str, sub: &str, expanded: bool) {
     use smooth_core::config::TopPillFace as F;
     let pal = &st.pal;
-    unsafe {
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(Some(screen));
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
-            ..Default::default()
-        };
-        let Ok(bmp) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(dc);
-            ReleaseDC(None, screen);
-            return;
-        };
-        let old = SelectObject(dc, bmp.into());
-        SetBkMode(dc, TRANSPARENT);
-        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        let bg = pal.solid;
-        let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
-        match glass_pixels(st, x, y, w, h) {
-            Some(g) if g.bgra.len() == px.len() => {
-                for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
-                    *p = [(src[0] as f32 * 0.35 + bb as f32 * 0.65) as u8, (src[1] as f32 * 0.35 + bgc as f32 * 0.65) as u8, (src[2] as f32 * 0.35 + br as f32 * 0.65) as u8, 255];
-                }
-            }
-            _ => {
-                for p in px.as_chunks_mut::<4>().0 {
-                    *p = [bb, bgc, br, 255];
-                }
+    let glass = glass_pixels(st, x, y, w * SS, h * SS);
+    let bg = pal.solid;
+    let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
+    let fill_bg = |px: &mut [u8]| match &glass {
+        Some(g) if g.bgra.len() == px.len() => {
+            for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
+                *p = [(src[0] as f32 * 0.35 + bb as f32 * 0.65) as u8, (src[1] as f32 * 0.35 + bgc as f32 * 0.65) as u8, (src[2] as f32 * 0.35 + br as f32 * 0.65) as u8, 255];
             }
         }
-        let cv = Canvas { dc, w, h, scale };
+        _ => {
+            for p in px.as_chunks_mut::<4>().0 {
+                *p = [bb, bgc, br, 255];
+            }
+        }
+    };
+    let paint = |cv: &Canvas, buttons: &mut Vec<(i32, i32, i32, i32, Btn)>| {
         let pad = (16.0 * scale) as i32;
         let dot = match face {
             F::Timer => pal.warn,
@@ -1335,7 +1580,6 @@ fn draw_top(st: &State, handle: isize, x: i32, y: i32, w: i32, h: i32, scale: f3
         };
         cv.circle(pad + (5.0 * scale) as i32, if expanded { pad + (12.0 * scale) as i32 } else { h / 2 }, (5.0 * scale) as i32, dot);
         let tx = pad + (20.0 * scale) as i32;
-        let mut buttons: Vec<(i32, i32, i32, i32, Btn)> = vec![];
         if expanded {
             cv.text(title, tx, pad - (4.0 * scale) as i32, w - tx - pad, (26.0 * scale) as i32, 15.0, 600, pal.text, 0);
             cv.text(sub, tx, pad + (24.0 * scale) as i32, w - tx - pad, (22.0 * scale) as i32, 12.5, 400, pal.dim, 0);
@@ -1366,33 +1610,277 @@ fn draw_top(st: &State, handle: isize, x: i32, y: i32, w: i32, h: i32, scale: f3
             cv.text(sub, tx, h / 2 - (2.0 * scale) as i32, w - tx - pad, h / 2, 11.5, 400, pal.dim, 0);
         }
         cv.ring(0, 0, w, h, h / 2, pal.rim);
-        // Pill corners: radius is half the height when collapsed.
-        let alpha = 242u32;
-        let r = (if expanded { 22.0 * scale } else { h as f32 / 2.0 }).min(h as f32 / 2.0);
-        for yy in 0..h {
-            for xx in 0..w {
-                let (fx, fy) = (xx as f32 + 0.5, yy as f32 + 0.5);
-                let cxp = fx.clamp(r, w as f32 - r);
-                let cyp = fy.clamp(r, h as f32 - r);
-                let inside = (fx - cxp).powi(2) + (fy - cyp).powi(2) <= r * r;
-                let i = ((yy * w + xx) * 4) as usize;
-                if inside {
-                    for k in 0..3 {
-                        px[i + k] = (px[i + k] as u32 * alpha / 255) as u8;
-                    }
-                    px[i + 3] = alpha as u8;
-                } else {
-                    px[i..i + 4].fill(0);
+    };
+    // Pill corners: radius is half the height when collapsed.
+    let radius = if expanded { 22.0 * scale } else { h as f32 / 2.0 };
+    let buttons = render_layered(handle, x, y, w, h, scale, radius, 242.0 / 255.0, false, &fill_bg, &paint);
+    TOP_BUTTONS.with_borrow_mut(|b| *b = buttons);
+}
+
+// ---------------------------------------------------------------------------
+// Smooth Windows build: the action display (OSD).
+//
+// A small glass window that says what just changed — volume, brightness,
+// music, microphone — then fades away. It is topmost but click-through
+// (WS_EX_TRANSPARENT) and never takes the keyboard, so it cannot steal a
+// click or a key from whatever is under it. The state lives in
+// `State::osd`; this only draws it, moves its fill towards the target and
+// clears it when its time is up. The app wakes the desk tick every 16 ms
+// while it animates or fades, and not at all once it is gone.
+
+const OSD_CLASS: PCWSTR = w!("SmoothOsd");
+
+unsafe extern "system" fn osd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_SYSCOMMAND | WM_CLOSE => LRESULT(0),
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+}
+
+/// How big each style is before the user's size and the screen's scale.
+fn osd_base(style: smooth_core::config::OsdStyle, text: &str) -> (f32, f32) {
+    use smooth_core::config::OsdStyle as S;
+    let chars = text.chars().count() as f32;
+    match style {
+        S::Circle => (180.0, 180.0),
+        S::Arc => (210.0, 140.0),
+        S::Bar => (300.0, 96.0),
+        S::GlassPill => ((190.0 + chars * 7.5).clamp(250.0, 430.0), 64.0),
+        S::Minimal => ((120.0 + chars * 11.0).clamp(200.0, 430.0), 84.0),
+    }
+}
+
+impl Desk {
+    fn osd_window(&mut self) -> Option<isize> {
+        if let Some(h) = self.osd {
+            return Some(h);
+        }
+        unsafe {
+            if !self.osd_registered {
+                let hi = GetModuleHandleW(None).ok()?;
+                let wc = WNDCLASSW { lpfnWndProc: Some(osd_proc), hInstance: hi.into(), lpszClassName: OSD_CLASS, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+                self.osd_registered = RegisterClassW(&wc) != 0;
+            }
+            if !self.osd_registered {
+                return None;
+            }
+            let hi = GetModuleHandleW(None).ok()?;
+            let handle = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+                OSD_CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                Some(hi.into()),
+                None,
+            )
+            .ok()?;
+            let on = BOOL(1);
+            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(handle, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
+            self.osd = Some(id(handle));
+            self.osd
+        }
+    }
+
+    fn osd_hide(&mut self) {
+        if self.osd_shown {
+            if let Some(handle) = self.osd {
+                unsafe { let _ = ShowWindow(hwnd(handle), SW_HIDE); }
+            }
+            self.osd_shown = false;
+        }
+    }
+
+    /// Draw the action display from the state, or take it away. Called
+    /// wherever the widgets are synced, plus on the desk tick while it
+    /// animates. In a game nothing of ours is in the way, as before; over a
+    /// full-screen video it still shows, like the volume pill did.
+    pub fn sync_osd(&mut self, st: &mut State, _covered: &[isize], visible: bool, game: bool) {
+        let now = std::time::Instant::now();
+        if st.osd.as_ref().is_some_and(|o| o.until <= now) {
+            st.osd = None;
+        }
+        if st.osd.is_none() || !visible || game {
+            self.osd_hide();
+            return;
+        }
+        let Some(mon) = smooth_platform::util::monitors().into_iter().find(|m| m.primary) else {
+            self.osd_hide();
+            return;
+        };
+        // The fill eases towards its target: an exponential approach with a
+        // 55 ms time constant is ~95% there in 165 ms, whatever the frame
+        // rate, and a held volume key keeps retargeting it smoothly.
+        let (style, text, fade) = {
+            let o = st.osd.as_mut().unwrap();
+            let dt = now.saturating_duration_since(o.at).as_secs_f32() * 1000.0;
+            o.at = now;
+            let target = smooth_core::config::osd_frac(o.frac);
+            o.shown += (target - o.shown) * (1.0 - (-dt / 55.0).exp());
+            if (target - o.shown).abs() < 0.0015 {
+                o.shown = target;
+            }
+            let fade_in = (now.saturating_duration_since(o.born).as_secs_f32() / 0.12).clamp(0.0, 1.0);
+            let fade_out = (o.until.saturating_duration_since(now).as_secs_f32() / 0.18).clamp(0.0, 1.0);
+            let f = fade_in.min(fade_out);
+            (o.style, o.text.clone(), f * f * (3.0 - 2.0 * f))
+        };
+        let mscale = mon.scale.clamp(0.75, 3.0);
+        let scale = mscale * st.cfg.osd.size();
+        let (bw, bh) = osd_base(style, &text);
+        let (w, h) = ((bw * scale).round() as i32, (bh * scale).round() as i32);
+        // Room for the bar on its edge, so BottomCenter sits above it.
+        let bar_room = (st.cfg.bar.height + 16.0) * mscale;
+        let margin = 20.0 * mscale;
+        use smooth_core::config::{Edge, OsdPlace as P};
+        let bottom = mon.y as f32 + mon.h as f32 - margin - h as f32 - if st.cfg.bar.edge == Edge::Bottom { bar_room } else { 0.0 };
+        let top = mon.y as f32 + margin + if st.cfg.bar.edge == Edge::Top { bar_room } else { 0.0 };
+        let (x, y) = match st.cfg.osd.place {
+            P::BottomCenter => (mon.x + (mon.w - w) / 2, bottom.round() as i32),
+            P::TopCenter => (mon.x + (mon.w - w) / 2, top.round() as i32),
+            P::Center => (mon.x + (mon.w - w) / 2, mon.y + (mon.h - h) / 2),
+            P::BottomRight => ((mon.x as f32 + mon.w as f32 - margin - w as f32).round() as i32, bottom.round() as i32),
+            P::TopRight => ((mon.x as f32 + mon.w as f32 - margin - w as f32).round() as i32, top.round() as i32),
+        };
+        let Some(handle) = self.osd_window() else { return };
+        unsafe {
+            let _ = SetWindowPos(hwnd(handle), Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        self.osd_shown = true;
+        draw_osd(st, handle, x, y, w, h, scale, fade);
+    }
+}
+
+fn draw_osd(st: &State, handle: isize, x: i32, y: i32, w: i32, h: i32, scale: f32, fade: f32) {
+    use smooth_core::config::OsdStyle as S;
+    let Some(o) = &st.osd else { return };
+    let pal = &st.pal;
+    let accent = Color::parse(&st.cfg.osd.accent).unwrap_or(pal.accent);
+    let s = scale;
+    let shown = smooth_core::config::osd_frac(o.shown);
+    let sweep = smooth_core::config::osd_sweep(o.style, shown);
+    let (glyph, text, sub, style) = (o.glyph, o.text.clone(), o.sub.clone(), o.style);
+    let minimal = style == S::Minimal;
+    let glass = if minimal { None } else { glass_pixels(st, x, y, w * SS, h * SS) };
+    let bg = pal.solid;
+    let (br, bgc, bb) = ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8);
+    let fill_bg = |px: &mut [u8]| {
+        if minimal {
+            px.fill(0);
+            return;
+        }
+        match &glass {
+            Some(g) if g.bgra.len() == px.len() => {
+                for (p, src) in px.as_chunks_mut::<4>().0.iter_mut().zip(g.bgra.as_chunks::<4>().0) {
+                    *p = [(src[0] as f32 * 0.35 + bb as f32 * 0.65) as u8, (src[1] as f32 * 0.35 + bgc as f32 * 0.65) as u8, (src[2] as f32 * 0.35 + br as f32 * 0.65) as u8, 255];
+                }
+            }
+            _ => {
+                for p in px.as_chunks_mut::<4>().0 {
+                    *p = [bb, bgc, br, 255];
                 }
             }
         }
-        TOP_BUTTONS.with_borrow_mut(|b| *b = buttons);
-        let (mut at, mut size, mut from) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let _ = UpdateLayeredWindow(hwnd(handle), Some(screen), Some(&mut at), Some(&mut size), Some(dc), Some(&mut from), COLORREF(0), Some(&blend), ULW_ALPHA);
-        SelectObject(dc, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(dc);
-        ReleaseDC(None, screen);
-    }
+    };
+    // `track`, `dim` and `rim` keep their alpha: `Canvas` composites
+    // them over the glass pixels under them, as in the widgets and the
+    // top pill. (They used to be flattened over `pal.solid` here, which
+    // was close on this mostly-solid glass but not the real background.)
+    let track = pal.track;
+    let dim = pal.dim;
+    let paint = |cv: &Canvas, _buttons: &mut Vec<(i32, i32, i32, i32, Btn)>| {
+        let chars = text.chars().count();
+        let big = if chars <= 5 { 25.0 } else if chars <= 12 { 18.0 } else { 14.0 };
+        match style {
+            S::Circle => {
+                let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+                let r = (w.min(h) as f32) / 2.0 - 14.0 * s;
+                cv.arc(cx, cy, r, 10.0 * s, 0.0, 360.0, track);
+                cv.arc(cx, cy, r, 10.0 * s, 0.0, sweep, accent);
+                cv.glyph(glyph, 0, (cy - 42.0 * s) as i32, w, (34.0 * s) as i32, 24.0, accent);
+                cv.text(&text, (10.0 * s) as i32, (cy - 6.0 * s) as i32, w - (20.0 * s) as i32, (34.0 * s) as i32, big, 600, pal.text, 1);
+                if !sub.is_empty() {
+                    cv.text(&sub, (10.0 * s) as i32, (cy + 28.0 * s) as i32, w - (20.0 * s) as i32, (20.0 * s) as i32, 11.5, 400, dim, 1);
+                }
+            }
+            S::Arc => {
+                let (cx, cy) = (w as f32 / 2.0, h as f32 - 38.0 * s);
+                let r = (w as f32 / 2.0 - 20.0 * s).min(h as f32 - 48.0 * s);
+                cv.arc(cx, cy, r, 10.0 * s, -90.0, 180.0, track);
+                cv.arc(cx, cy, r, 10.0 * s, -90.0, sweep, accent);
+                cv.glyph(glyph, 0, (cy - 60.0 * s) as i32, w, (30.0 * s) as i32, 21.0, accent);
+                cv.text(&text, (10.0 * s) as i32, (cy - 30.0 * s) as i32, w - (20.0 * s) as i32, (32.0 * s) as i32, big - 2.0, 600, pal.text, 1);
+                if !sub.is_empty() {
+                    cv.text(&sub, (10.0 * s) as i32, h - (26.0 * s) as i32, w - (20.0 * s) as i32, (18.0 * s) as i32, 11.0, 400, dim, 1);
+                }
+            }
+            S::Bar => {
+                let pad = (20.0 * s) as i32;
+                cv.glyph(glyph, pad, (14.0 * s) as i32, (38.0 * s) as i32, (38.0 * s) as i32, 23.0, accent);
+                if !sub.is_empty() {
+                    cv.text(&sub, pad + (48.0 * s) as i32, (18.0 * s) as i32, w - pad * 2 - (150.0 * s) as i32, (28.0 * s) as i32, 13.0, 400, dim, 0);
+                }
+                cv.text(&text, w - pad - (120.0 * s) as i32, (12.0 * s) as i32, (120.0 * s) as i32, (36.0 * s) as i32, big - 3.0, 600, pal.text, 2);
+                let (ty, th) = (h - (34.0 * s) as i32, (9.0 * s).max(5.0) as i32);
+                cv.fill(pad, ty, w - pad * 2, th, th / 2, track);
+                let fw = ((w - pad * 2) as f32 * shown) as i32;
+                if fw > 0 {
+                    cv.fill(pad, ty, fw.max(th), th, th / 2, accent);
+                }
+            }
+            S::GlassPill => {
+                let pad = (18.0 * s) as i32;
+                cv.glyph(glyph, pad, 0, (36.0 * s) as i32, h, 21.0, accent);
+                let (bw, bx) = ((92.0 * s) as i32, w - pad - (92.0 * s) as i32);
+                let (by, bh) = (h / 2 - (3.0 * s) as i32, (6.0 * s).max(4.0) as i32);
+                cv.fill(bx, by, bw, bh, bh / 2, track);
+                let fw = (bw as f32 * shown) as i32;
+                if fw > 0 {
+                    cv.fill(bx, by, fw.max(bh), bh, bh / 2, accent);
+                }
+                let tx = pad + (46.0 * s) as i32;
+                if sub.is_empty() {
+                    cv.text(&text, tx, 0, bx - tx - (12.0 * s) as i32, h, 16.0, 600, pal.text, 0);
+                } else {
+                    cv.text(&text, tx, (5.0 * s) as i32, bx - tx - (12.0 * s) as i32, h / 2, 15.0, 600, pal.text, 0);
+                    cv.text(&sub, tx, h / 2 - (3.0 * s) as i32, bx - tx - (12.0 * s) as i32, h / 2, 11.5, 400, dim, 0);
+                }
+            }
+            S::Minimal => {
+                // No glass at all: white on a soft shadow, readable on any
+                // wallpaper, in either theme.
+                let size = if chars <= 8 { 25.0 } else if chars <= 16 { 19.0 } else { 15.0 };
+                let total = 46.0 * s + chars as f32 * size * 0.58 * s;
+                let start = ((w as f32 - total) / 2.0).max(6.0 * s) as i32;
+                let lift = if sub.is_empty() { 0 } else { (8.0 * s) as i32 };
+                let shadow = Color { r: 0.10, g: 0.10, b: 0.12, a: 1.0 };
+                for (dx, dy, glyph_c, text_c) in [(2.0 * s, 2.0 * s, shadow, shadow), (0.0, 0.0, accent, Color::WHITE)] {
+                    cv.glyph(glyph, start + dx as i32, dy as i32 - lift, (40.0 * s) as i32, h, 25.0, glyph_c);
+                    cv.text(&text, start + (46.0 * s) as i32 + dx as i32, dy as i32 - lift, w - start - (52.0 * s) as i32, h, size, 600, text_c, 0);
+                }
+                if !sub.is_empty() {
+                    let grey = Color { r: 0.85, g: 0.85, b: 0.88, a: 1.0 };
+                    cv.text(&sub, (8.0 * s) as i32, h - (30.0 * s) as i32, w - (16.0 * s) as i32, (20.0 * s) as i32, 12.0, 400, grey, 1);
+                }
+            }
+        }
+        if !minimal {
+            let radius = if style == S::GlassPill { h / 2 } else { (22.0 * s) as i32 };
+            cv.ring(0, 0, w, h, radius, pal.rim);
+        }
+    };
+    let radius = match style {
+        S::GlassPill => h as f32 / 2.0,
+        S::Circle => (w.min(h) as f32) / 2.0 - 2.0 * s,
+        _ => 22.0 * s,
+    };
+    render_layered(handle, x, y, w, h, scale, radius, 0.97 * fade, minimal, &fill_bg, &paint);
 }

@@ -205,6 +205,27 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
+/// Smooth Windows build: one row of action-display styles. The global row
+/// copies its choice into the four per-action styles; those rows then
+/// refine one action at a time.
+fn osd_style_row(l: &mut List, title: &str, sub: &str, cur: OsdStyle, set: fn(&mut Config, OsdStyle)) {
+    let items: Vec<(String, bool, Act)> = OsdStyle::ALL
+        .iter()
+        .map(|s| {
+            let s = *s;
+            let name = match s {
+                OsdStyle::Circle => tr("Circle"),
+                OsdStyle::Arc => tr("Arc"),
+                OsdStyle::Bar => tr("Bar"),
+                OsdStyle::GlassPill => tr("Glass pill"),
+                OsdStyle::Minimal => tr("Minimal"),
+            };
+            (name.to_string(), cur == s, Act::Set(Rc::new(move |c: &mut Config| set(c, s))))
+        })
+        .collect();
+    l.choose(title, sub, &items);
+}
+
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -293,8 +314,59 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("Show the top pill"),
                 "",
-                picks!(cfg.top_pill.mode, top_pill.mode; tr("When the mouse touches the top") => TopPillMode::MouseTop, tr("Always") => TopPillMode::Always, tr("Never") => TopPillMode::Off),
+                picks!(cfg.top_pill.mode, top_pill.mode; tr("Always") => TopPillMode::Always, tr("Never") => TopPillMode::Off),
             );
+            l.section(tr("Action displays"));
+            l.note(tr("What pops up for the volume, the brightness, the music and the microphone. Changes apply at once."));
+            osd_style_row(l, tr("Style"), tr("Sets all four below"), cfg.osd.style, |c, s| {
+                c.osd.style = s;
+                c.osd.volume = s;
+                c.osd.brightness = s;
+                c.osd.media = s;
+                c.osd.mic = s;
+            });
+            osd_style_row(l, tr("Volume"), "", cfg.osd.volume, |c, s| c.osd.volume = s);
+            osd_style_row(l, tr("Brightness"), "", cfg.osd.brightness, |c, s| c.osd.brightness = s);
+            osd_style_row(l, tr("Music"), "", cfg.osd.media, |c, s| c.osd.media = s);
+            osd_style_row(l, tr("Microphone"), "", cfg.osd.mic, |c, s| c.osd.mic = s);
+            l.pick(
+                tr("Where it appears"),
+                "",
+                picks!(cfg.osd.place, osd.place; tr("Bottom") => OsdPlace::BottomCenter, tr("Top") => OsdPlace::TopCenter, tr("Centre") => OsdPlace::Center, tr("Bottom right") => OsdPlace::BottomRight, tr("Top right") => OsdPlace::TopRight),
+            );
+            if let Some(q) = l.row(tr("Size"), tr("How big the display is"), 250.0) {
+                let v = cfg.osd.size();
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                l.ui.slider(slider, (v - smooth_core::config::Osd::SIZE_MIN) / (smooth_core::config::Osd::SIZE_MAX - smooth_core::config::Osd::SIZE_MIN), None, tr("Size"), Slide::OsdSize);
+                let color = l.ui.c.text;
+                l.ui.right(&format!("{v:.2}×"), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
+            if let Some(q) = l.row(tr("How long it stays"), tr("Before it fades away"), 250.0) {
+                let v = cfg.osd.seconds();
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                l.ui.slider(slider, (v - smooth_core::config::Osd::SECONDS_MIN) / (smooth_core::config::Osd::SECONDS_MAX - smooth_core::config::Osd::SECONDS_MIN), None, tr("How long it stays"), Slide::OsdSeconds);
+                let color = l.ui.c.text;
+                l.ui.right(&format!("{v:.1} s"), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
+            {
+                let choices: [(&str, &str); 6] = [
+                    (tr("Theme"), ""),
+                    (tr("Blue"), "#7aa2f7"),
+                    (tr("Violet"), "#a78bfa"),
+                    (tr("Pink"), "#f472b6"),
+                    (tr("Green"), "#4ade80"),
+                    (tr("Orange"), "#fb923c"),
+                ];
+                let items: Vec<(String, bool, Act)> = choices
+                    .iter()
+                    .map(|(label, hex)| {
+                        let hex = hex.to_string();
+                        (label.to_string(), cfg.osd.accent == hex, Act::Set(Rc::new(move |c: &mut Config| c.osd.accent = hex.clone())))
+                    })
+                    .collect();
+                l.choose(tr("Accent"), tr("Theme colour, or one of these"), &items);
+            }
+            l.button(tr("Preview"), tr("Shows the volume display as set above"), tr("Try it"), Act::OsdPreview);
             l.section(tr("Panel widths"));
             l.note(tr("How wide each panel that opens from the bar is. Changes apply at once."));
             for (kind, name) in [

@@ -164,7 +164,7 @@ fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     rd.LoadAsync(n as u32).ok()?.join().ok()?;
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b).ok()?;
-    image::decode(&b, 400).ok()
+    image::decode(&b, 640).ok()
 }
 
 struct Watch {

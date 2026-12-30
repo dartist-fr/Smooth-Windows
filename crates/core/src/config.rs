@@ -60,7 +60,18 @@ choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 choice!(
     /// Smooth Windows build: when the little pill at the top of the screen shows.
-    TopPillMode { MouseTop, Always, Off }
+    /// `MouseTop` is kept only so old files still parse; it is migrated to
+    /// `Off` on load and never shows the pill any more.
+    TopPillMode { Off, Always, MouseTop }
+);
+choice!(
+    /// Smooth Windows build: how an action display (volume, brightness,
+    /// music, microphone) looks.
+    OsdStyle { Circle, Arc, Bar, GlassPill, Minimal }
+);
+choice!(
+    /// Smooth Windows build: where an action display appears.
+    OsdPlace { BottomCenter, TopCenter, Center, BottomRight, TopRight }
 );
 
 impl Size {
@@ -156,6 +167,9 @@ pub struct Config {
     pub widgets: Widgets,
     /// Smooth Windows build: the little pill at the top of the screen.
     pub top_pill: TopPill,
+    /// Smooth Windows build: the displays that pop up for the volume, the
+    /// brightness, the music and the microphone.
+    pub osd: Osd,
 }
 
 /// Smooth Windows build: the way back to normal Windows, and hiding the bar without
@@ -412,7 +426,7 @@ pub struct TopPill {
     pub mode: TopPillMode,
 }
 impl Default for TopPill {
-    fn default() -> Self { Self { mode: TopPillMode::MouseTop } }
+    fn default() -> Self { Self { mode: TopPillMode::Off } }
 }
 /// What the top pill is showing, most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,13 +440,89 @@ pub fn top_pill_face(timer: bool, music: bool, copy: bool, shelf: bool) -> TopPi
         _ => TopPillFace::Clock,
     }
 }
-/// Whether the top pill is on screen. Full screen always wins; in
-/// mouse-at-the-top mode it stays while expanded or pointed at.
-pub fn top_pill_shown(mode: TopPillMode, visible: bool, covered: bool, mouse_top: bool, expanded: bool) -> bool {
+/// Whether the top pill is on screen. Full screen always wins. The old
+/// mouse-at-the-top mode never shows it any more: it is migrated to `Off`
+/// on load, and this stays false even if a caller still holds it.
+pub fn top_pill_shown(mode: TopPillMode, visible: bool, covered: bool, _mouse_top: bool, _expanded: bool) -> bool {
     visible && !covered && match mode {
-        TopPillMode::Off => false,
+        TopPillMode::Off | TopPillMode::MouseTop => false,
         TopPillMode::Always => true,
-        TopPillMode::MouseTop => mouse_top || expanded,
+    }
+}
+
+/// Smooth Windows build: the little display that pops up when the volume,
+/// the brightness, the music or the microphone changes. `style` is the
+/// choice for everything at once (the settings copy it into the four
+/// per-action styles); each action can then be given its own look.
+/// `accent` is `#rrggbb`, or empty to follow the theme.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Osd {
+    pub style: OsdStyle,
+    pub volume: OsdStyle,
+    pub brightness: OsdStyle,
+    pub media: OsdStyle,
+    pub mic: OsdStyle,
+    pub place: OsdPlace,
+    /// How big the display is, as a multiple of its usual size (0.7–1.6).
+    pub size: f32,
+    /// How long it stays before fading away (0.8–4.0 seconds).
+    pub seconds: f32,
+    pub accent: String,
+}
+impl Default for Osd {
+    fn default() -> Self {
+        Self {
+            style: OsdStyle::Circle,
+            volume: OsdStyle::Circle,
+            brightness: OsdStyle::Circle,
+            media: OsdStyle::GlassPill,
+            mic: OsdStyle::GlassPill,
+            place: OsdPlace::BottomCenter,
+            size: Self::SIZE_DEFAULT,
+            seconds: Self::SECONDS_DEFAULT,
+            accent: String::new(),
+        }
+    }
+}
+impl Osd {
+    pub const SIZE_MIN: f32 = 0.7;
+    pub const SIZE_MAX: f32 = 1.6;
+    pub const SIZE_DEFAULT: f32 = 1.0;
+    pub const SECONDS_MIN: f32 = 0.8;
+    pub const SECONDS_MAX: f32 = 4.0;
+    pub const SECONDS_DEFAULT: f32 = 1.6;
+    /// The size actually used, whatever the file says.
+    pub fn size(&self) -> f32 {
+        if self.size.is_finite() { self.size.clamp(Self::SIZE_MIN, Self::SIZE_MAX) } else { Self::SIZE_DEFAULT }
+    }
+    /// The staying time actually used, whatever the file says.
+    pub fn seconds(&self) -> f32 {
+        if self.seconds.is_finite() { self.seconds.clamp(Self::SECONDS_MIN, Self::SECONDS_MAX) } else { Self::SECONDS_DEFAULT }
+    }
+    pub fn repair(&mut self) {
+        self.size = self.size();
+        self.seconds = self.seconds();
+        if !self.accent.is_empty() && Color::parse(&self.accent).is_none() {
+            self.accent.clear();
+        }
+    }
+}
+
+/// A share of a whole, as an action display draws it: 0–1, and a broken
+/// value counts as nothing.
+pub fn osd_frac(f: f32) -> f32 {
+    if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// How many degrees of its ring an action display fills for this share:
+/// a full turn for the circle, half a turn for the arc, and nothing for
+/// the styles that draw no ring.
+pub fn osd_sweep(style: OsdStyle, frac: f32) -> f32 {
+    match style {
+        OsdStyle::Circle => 360.0 * osd_frac(frac),
+        OsdStyle::Arc => 180.0 * osd_frac(frac),
+        OsdStyle::Bar | OsdStyle::GlassPill | OsdStyle::Minimal => 0.0,
     }
 }
 
@@ -813,6 +903,7 @@ impl Config {
             panels: section(&t, "panels"),
             islands: section(&t, "islands"),
             top_pill: section(&t, "top_pill"),
+            osd: section(&t, "osd"),
         };
         c.repair();
         c
@@ -861,6 +952,12 @@ impl Config {
         self.widgets.repair();
         self.panels.repair();
         self.islands.repair();
+        self.osd.repair();
+        // The mouse-at-the-top pill is gone; a file that still asks for it
+        // gets the pill switched off instead of a pill that never comes.
+        if self.top_pill.mode == TopPillMode::MouseTop {
+            self.top_pill.mode = TopPillMode::Off;
+        }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -1043,12 +1140,13 @@ mod tests {
     #[test]
     fn sw10_extras_default_clamp_and_round_trip() {
         // An old (sw.9) config knows none of these: magnify as before,
-        // bar 40 high, previews and privacy lights on, top pill on
-        // mouse-at-the-top, quick search on Alt+Space.
+        // bar 40 high, previews and privacy lights on, top pill off
+        // (mouse-at-the-top until sw.10, migrated since), quick search
+        // on Alt+Space.
         let old = Config::parse("[bar]\nhide = \"never\"\n");
         assert_eq!((old.bar.height, old.bar.magnify_strength), (40.0, 1.4));
         assert!(old.bar.previews && old.bar.privacy_lights);
-        assert_eq!(old.top_pill.mode, TopPillMode::MouseTop);
+        assert_eq!(old.top_pill.mode, TopPillMode::Off);
         assert_eq!(old.search.shortcut, "alt+space");
         assert_eq!(Chord::parse("alt+space").unwrap().label(), "Alt + SPACE");
         let mut c = Config::default();
@@ -1078,9 +1176,91 @@ mod tests {
         assert!(top_pill_shown(TopPillMode::Always, true, false, false, false));
         assert!(!top_pill_shown(TopPillMode::Always, true, true, true, true));
         assert!(!top_pill_shown(TopPillMode::Off, true, false, true, true));
+        // The old mouse-at-the-top mode never shows the pill any more,
+        // whatever the mouse does.
         assert!(!top_pill_shown(TopPillMode::MouseTop, true, false, false, false));
-        assert!(top_pill_shown(TopPillMode::MouseTop, true, false, true, false));
-        assert!(top_pill_shown(TopPillMode::MouseTop, true, false, false, true));
+        assert!(!top_pill_shown(TopPillMode::MouseTop, true, false, true, false));
+        assert!(!top_pill_shown(TopPillMode::MouseTop, true, false, false, true));
         assert!(!top_pill_shown(TopPillMode::Always, false, false, true, true));
+    }
+    #[test]
+    fn mouse_top_pill_migrates_to_off() {
+        // A sw.10 file: the mode still parses, then repair switches it off.
+        let old = Config::parse("[top_pill]\nmode = \"mouse-top\"\n");
+        assert_eq!(old.top_pill.mode, TopPillMode::Off);
+        // Always is a choice that stays, and no file at all means off.
+        assert_eq!(Config::parse("[top_pill]\nmode = \"always\"\n").top_pill.mode, TopPillMode::Always);
+        assert_eq!(Config::default().top_pill.mode, TopPillMode::Off);
+        assert_eq!(TopPill::default().mode, TopPillMode::Off);
+        assert_eq!(TopPillMode::default(), TopPillMode::Off);
+        // The migrated value is what gets saved back.
+        assert_eq!(Config::parse(&toml::to_string_pretty(&old).unwrap()).top_pill.mode, TopPillMode::Off);
+    }
+    #[test]
+    fn osd_defaults_and_round_trip() {
+        // An old config knows no [osd]: circle for volume and brightness,
+        // glass pill for music and microphone, bottom centre, theme colour.
+        let old = Config::parse("[bar]\nhide = \"never\"\n");
+        assert_eq!(old.osd, Osd::default());
+        assert_eq!((old.osd.style, old.osd.volume, old.osd.brightness), (OsdStyle::Circle, OsdStyle::Circle, OsdStyle::Circle));
+        assert_eq!((old.osd.media, old.osd.mic), (OsdStyle::GlassPill, OsdStyle::GlassPill));
+        assert_eq!(old.osd.place, OsdPlace::BottomCenter);
+        assert_eq!((old.osd.size(), old.osd.seconds(), old.osd.accent.as_str()), (1.0, 1.6, ""));
+        assert_eq!((OsdStyle::default(), OsdPlace::default()), (OsdStyle::Circle, OsdPlace::BottomCenter));
+        // A file that sets one thing keeps the defaults for the rest.
+        let one = Config::parse("[osd]\nmedia = \"minimal\"\n");
+        assert_eq!((one.osd.media, one.osd.volume, one.osd.mic), (OsdStyle::Minimal, OsdStyle::Circle, OsdStyle::GlassPill));
+        let mut c = Config::default();
+        c.osd.style = OsdStyle::Arc;
+        c.osd.volume = OsdStyle::Bar;
+        c.osd.brightness = OsdStyle::Minimal;
+        c.osd.media = OsdStyle::Circle;
+        c.osd.mic = OsdStyle::Arc;
+        c.osd.place = OsdPlace::TopRight;
+        c.osd.size = 1.25;
+        c.osd.seconds = 2.5;
+        c.osd.accent = "#7aa2f7".into();
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        for place in OsdPlace::ALL {
+            let mut c = Config::default();
+            c.osd.place = *place;
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).osd.place, *place);
+        }
+    }
+    #[test]
+    fn osd_values_are_clamped_and_repaired() {
+        let wide = Config::parse("[osd]\nsize = 9.0\nseconds = 60.0\n");
+        assert_eq!((wide.osd.size, wide.osd.seconds), (Osd::SIZE_MAX, Osd::SECONDS_MAX));
+        let tiny = Config::parse("[osd]\nsize = 0.1\nseconds = 0.0\n");
+        assert_eq!((tiny.osd.size, tiny.osd.seconds), (Osd::SIZE_MIN, Osd::SECONDS_MIN));
+        // Broken numbers fall back to the defaults, in the file and in hand.
+        let mut o = Osd { size: f32::NAN, seconds: f32::INFINITY, ..Osd::default() };
+        assert_eq!((o.size(), o.seconds()), (Osd::SIZE_DEFAULT, Osd::SECONDS_DEFAULT));
+        o.repair();
+        assert_eq!((o.size, o.seconds), (Osd::SIZE_DEFAULT, Osd::SECONDS_DEFAULT));
+        // An accent that is no colour follows the theme again; a real one stays.
+        assert_eq!(Config::parse("[osd]\naccent = \"red\"\n").osd.accent, "");
+        assert_eq!(Config::parse("[osd]\naccent = \"#f472b6\"\n").osd.accent, "#f472b6");
+        assert_eq!(Config::parse("[osd]\naccent = \"\"\n").osd.accent, "");
+    }
+    #[test]
+    fn osd_sweep_fills_its_ring() {
+        assert_eq!(osd_frac(0.5), 0.5);
+        assert_eq!((osd_frac(-1.0), osd_frac(2.0), osd_frac(f32::NAN)), (0.0, 1.0, 0.0));
+        assert_eq!(osd_sweep(OsdStyle::Circle, 0.0), 0.0);
+        assert_eq!(osd_sweep(OsdStyle::Circle, 0.5), 180.0);
+        assert_eq!(osd_sweep(OsdStyle::Circle, 1.0), 360.0);
+        assert_eq!(osd_sweep(OsdStyle::Arc, 0.0), 0.0);
+        assert_eq!(osd_sweep(OsdStyle::Arc, 0.5), 90.0);
+        assert_eq!(osd_sweep(OsdStyle::Arc, 1.0), 180.0);
+        // Out of bounds shares clamp instead of overdrawing the ring.
+        assert_eq!(osd_sweep(OsdStyle::Circle, 1.5), 360.0);
+        assert_eq!(osd_sweep(OsdStyle::Arc, -0.5), 0.0);
+        assert_eq!(osd_sweep(OsdStyle::Circle, f32::NAN), 0.0);
+        // The styles without a ring sweep nothing.
+        for style in [OsdStyle::Bar, OsdStyle::GlassPill, OsdStyle::Minimal] {
+            assert_eq!(osd_sweep(style, 0.5), 0.0);
+            assert_eq!(osd_sweep(style, 1.0), 0.0);
+        }
     }
 }

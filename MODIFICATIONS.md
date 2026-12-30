@@ -294,6 +294,41 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     molette par application, partage téléphone par QR code, dock sur
     tous les écrans, icônes du bureau cachées.
 
+## Build 0.6.0-sw.11
+
+27. **Pastille du haut sans souris-en-haut** : le mode « souris en haut »
+    de la sw.10 est retiré ; la pastille est éteinte par défaut, un
+    ancien réglage `mouse-top` est migré vers éteint, et seul le mode
+    « toujours » reste proposé dans les Réglages. Aucun encadré ne se
+    déclenche plus quand la souris touche le haut de l'écran.
+28. **Affichages d'actions personnalisables** (nouveau, section `[osd]`
+    de `config.toml`, Réglages → Barre → Affichages d'actions) :
+    volume, luminosité, lecture/pause et micro s'affichent dans une
+    fenêtre en verre séparée, au style choisi par action — cercle qui
+    se remplit avec pourcentage au centre (défaut volume et
+    luminosité), arc, barre droite, pilule en verre (défaut musique et
+    micro) ou minimal sans fond — avec position, taille, couleur
+    d'accent et durée réglables, remplissage animé en douceur et
+    bouton d'essai dans les Réglages. La pilule volume de la barre est
+    remplacée par cet affichage ; rien ne s'affiche en jeu plein écran.
+    Limite : aucun signal de micro coupé n'existe dans le code, l'état
+    micro affiché est celui d'un programme qui commence ou arrête de
+    l'utiliser.
+29. **Passe de rendu lisse** : widgets, pastille et affichages
+    d'actions dessinés en suréchantillonnage 2× puis réduits (formes
+    anticrénelées, texte ClearType dessiné à taille réelle), coins
+    arrondis en couverture progressive, couleurs translucides de la
+    palette composées pixel par pixel sur le verre réel au lieu d'être
+    peintes pleines, verre de fond d'écran interpolé au lieu
+    d'échantillonné au plus proche ; icônes d'applications demandées
+    en 128 px (la loupe dépassait la source de 64 px dès 125 %),
+    pilule centrée aux hauteurs de barre extrêmes, fond uni maximisé
+    en fondu, ombre tramée contre les bandes, pochette décodée
+    jusqu'à 640 px, zoom de changement de page raccourci. Le reste du
+    pipeline (Direct2D/DirectWrite, verre compositeur, miniatures
+    DWM jamais agrandies) était déjà anticrénelé et inchangé.
+    Config ascendante sw.10, aucun compteur ni télémétrie.
+
 ## Compilation
 
 Compilé sous Windows (GitHub Actions, `windows-latest`) en MSVC :

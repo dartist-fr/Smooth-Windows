@@ -59,6 +59,16 @@ impl GlassStyle {
     }
 }
 
+/// A deterministic hash of a pixel's place, in (−0.5, 0.5): the shadow's
+/// dither. Same picture every run, no pattern the eye can pick out.
+fn dither(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h >> 8) as f32 / (1 << 24) as f32 - 0.5
+}
+
 fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
@@ -72,7 +82,11 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
             let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
             let a = ((soft + tight) * strength).clamp(0.0, 1.0);
-            out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+            // Dither by half a step: the fall-off is so wide that plain
+            // rounding leaves visible bands where the alpha ticks up.
+            // Deterministic, and under half a step, so where the shadow is
+            // truly absent (a = 0) it stays absent.
+            out.extend_from_slice(&[0, 0, 0, (a * 255.0 + dither(x, y)).round().clamp(0.0, 255.0) as u8]);
         }
     }
     out
@@ -495,4 +509,27 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadow_dither_is_half_a_step_and_leaves_the_empty_corners_empty() {
+        for y in 0..64 {
+            for x in 0..64 {
+                let d = dither(x, y);
+                assert!((-0.5..0.5).contains(&d), "dither {d} at {x},{y}");
+                assert_eq!(d, dither(x, y), "same place, same dither");
+            }
+        }
+        // Reach 34, corner 22, as at scale 1: the far corners are past the
+        // fall-off and must stay at alpha 0, the middle is the darkest.
+        let px = shadow_pixels(114, 34.0, 22.0, 1.0);
+        let alpha = |x: usize, y: usize| px[(y * 114 + x) * 4 + 3];
+        assert_eq!((alpha(0, 0), alpha(113, 0), alpha(0, 113), alpha(113, 113)), (0, 0, 0, 0));
+        assert!(alpha(57, 57) > 200);
+        assert_eq!(px, shadow_pixels(114, 34.0, 22.0, 1.0), "deterministic");
+    }
 }

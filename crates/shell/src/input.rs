@@ -15,7 +15,7 @@ use smooth_core::layout::{drop_index, move_item};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// What the held mouse button is doing. Screens are given by their input window.
@@ -565,6 +565,8 @@ impl App {
             }
             Slide::BarHeight => self.set(|c| c.bar.height = (Bar::HEIGHT_MIN + (Bar::HEIGHT_MAX - Bar::HEIGHT_MIN) * v).round()),
             Slide::MagnifyStrength => self.set(|c| c.bar.magnify_strength = Bar::MAGNIFY_MIN + (Bar::MAGNIFY_MAX - Bar::MAGNIFY_MIN) * v),
+            Slide::OsdSize => self.set(|c| c.osd.size = smooth_core::config::Osd::SIZE_MIN + (smooth_core::config::Osd::SIZE_MAX - smooth_core::config::Osd::SIZE_MIN) * v),
+            Slide::OsdSeconds => self.set(|c| c.osd.seconds = smooth_core::config::Osd::SECONDS_MIN + (smooth_core::config::Osd::SECONDS_MAX - smooth_core::config::Osd::SECONDS_MIN) * v),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -649,8 +651,15 @@ impl App {
         }
         self.volume_shown();
     }
+    /// Smooth Windows build: the volume is said by the action display now,
+    /// not by the pill in the bar. In a game it stays out of the way (see
+    /// `App::osd_show`), as the pill did.
     pub fn volume_shown(&mut self) {
-        self.st.volume_until = Some(Instant::now() + Duration::from_millis(1500));
+        let v = if self.st.sound.muted { 0.0 } else { self.st.sound.volume };
+        let glyph = crate::views::bar::volume_glyph(&self.st);
+        let text = smooth_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32);
+        let sub = if self.st.sound.muted { tr("Muted").into() } else { tr("Volume").into() };
+        self.osd_show(OsdKind::Volume, v, glyph, text, sub);
         self.dirty |= topic::SOUND | topic::PILL;
     }
 

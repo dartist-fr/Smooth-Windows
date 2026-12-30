@@ -453,6 +453,12 @@ impl App {
                     let _ = std::process::Command::new(exe).arg("--uninstall").spawn();
                 }
             }
+            // Smooth Windows build: try the action display from the settings,
+            // at a fixed 65% so the style can be judged.
+            Act::OsdPreview => {
+                let text = smooth_core::i18n::percent(65);
+                self.osd_show(OsdKind::Volume, 0.65, crate::ui::g::VOLUME[2], text, tr("Volume").into());
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();

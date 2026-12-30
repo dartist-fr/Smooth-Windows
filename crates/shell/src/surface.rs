@@ -840,9 +840,11 @@ impl Surface {
                 let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
+                    // It opens up together with the glass. About 200 ms at
+                    // normal speed: three times the fade (450 ms) left the
+                    // text scaled — and soft — long after it had arrived.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    zoom(v, Some(0.95), 1.0, into.mul_f32(4.0 / 3.0))?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);

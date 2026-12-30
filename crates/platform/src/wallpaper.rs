@@ -66,13 +66,31 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     let k = (w as f32 / i.w as f32).max(h as f32 / i.h as f32);
     let (sw, sh) = ((w as f32 / k) as u32, (h as f32 / k) as u32);
     let (x, y) = ((i.w - sw.min(i.w)) / 2, (i.h - sh.min(i.h)) / 2);
+    // Each output pixel averages the box of source pixels it covers (the
+    // same box average as `Pixels::shrink`), instead of taking the nearest
+    // one: nearest shimmers and aliases on the way down to glass size.
+    // Growing instead of shrinking, the box is under a pixel and this is
+    // the nearest pixel, as before.
+    let span = |at: u32, from: u32, size: u32, out: u32, limit: u32| {
+        let lo = from + at * size / out;
+        let hi = (from + (at + 1) * size / out).max(lo + 1).min(limit);
+        (lo.min(limit - 1), hi)
+    };
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for r in 0..h {
-        let sy = (y + (r as f32 / k) as u32).min(i.h - 1);
+        let (y0, y1) = span(r, y, sh.min(i.h), h, i.h);
         for c in 0..w {
-            let sx = (x + (c as f32 / k) as u32).min(i.w - 1);
-            let at = ((sy * i.w + sx) * 4) as usize;
-            out.extend_from_slice(&i.bgra[at..at + 4]);
+            let (x0, x1) = span(c, x, sw.min(i.w), w, i.w);
+            let mut s = [0u64; 4];
+            for yy in y0..y1 {
+                for p in i.bgra[((yy * i.w + x0) * 4) as usize..((yy * i.w + x1) * 4) as usize].as_chunks::<4>().0 {
+                    for (n, v) in s.iter_mut().zip(p) {
+                        *n += *v as u64;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u64;
+            out.extend(s.map(|v| ((v + n / 2) / n) as u8));
         }
     }
     Pixels { w, h, bgra: out }
@@ -114,4 +132,21 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crop_averages_instead_of_taking_the_nearest_pixel() {
+        // A 4×2 black/white checker down to 2×1: nearest would give black
+        // then black, the box average gives mid grey twice.
+        let i = Pixels { w: 4, h: 2, bgra: [0, 0, 0, 255, 255, 255, 255, 255].repeat(4) };
+        let out = crop(&i, 2, 1);
+        assert_eq!((out.w, out.h), (2, 1));
+        assert_eq!(out.bgra, [128, 128, 128, 255].repeat(2));
+        // Same size in and out is the picture itself.
+        assert_eq!(crop(&i, 4, 2).bgra, i.bgra);
+    }
 }

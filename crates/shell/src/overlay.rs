@@ -143,6 +143,11 @@ pub struct Overlay {
     /// Plain strip behind the islands while a window is maximised.
     back: SpriteVisual,
     pub solid_back: bool,
+    /// What `back` was last told: shown or not, and in which colour. The
+    /// strip fades between the two and its brush is only remade on a colour
+    /// change, instead of snapping and reallocating on every refresh.
+    back_on: Option<bool>,
+    back_color: Option<smooth_core::color::Color>,
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
@@ -217,6 +222,8 @@ impl Overlay {
             bars,
             back,
             solid_back: false,
+            back_on: None,
+            back_color: None,
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
@@ -332,8 +339,18 @@ impl Overlay {
         let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 - strip_h } else { 0.0 };
         self.back.SetOffset(Vector3 { X: 0.0, Y: y, Z: 0.0 })?;
         self.back.SetSize(Vector2 { X: self.m.w as f32, Y: strip_h })?;
-        self.back.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(smooth_compose::glass::ui_color(st.pal.solid))?)?;
-        self.back.SetOpacity(if self.solid_back && self.side == Side::Here { 1.0 } else { 0.0 })?;
+        if self.back_color != Some(st.pal.solid) {
+            self.back_color = Some(st.pal.solid);
+            self.back.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(smooth_compose::glass::ui_color(st.pal.solid))?)?;
+        }
+        let on = self.solid_back && self.side == Side::Here;
+        if self.back_on != Some(on) {
+            // First word (None) is the strip's starting state, not a change
+            // to animate: it already sits at opacity 0.
+            let time = if self.back_on.is_none() && !on { Duration::ZERO } else { motion.content_in() };
+            self.back_on = Some(on);
+            smooth_compose::glass::fade(&self.back, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)?;
+        }
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));

@@ -165,6 +165,13 @@ pub struct App {
     pub screens: Vec<Overlay>,
     /// Smooth Windows build: desktop widgets.
     pub desk: crate::desk::Desk,
+    /// Smooth Windows build: when the widgets were last repainted whole, so
+    /// the fast action-display tick does not repaint them at 60 fps too.
+    desk_full_at: Option<Instant>,
+    /// Smooth Windows build: whether a program was using the microphone at
+    /// the last word from the system; None until the first word, so starting
+    /// Smooth in the middle of a call says nothing.
+    mic_in_use: Option<bool>,
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
@@ -291,6 +298,8 @@ impl App {
             to,
             screens: vec![],
             desk: crate::desk::Desk::default(),
+            desk_full_at: None,
+            mic_in_use: None,
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
@@ -447,6 +456,7 @@ impl App {
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
             self.desk.sync(&self.st, &self.covered, self.visible);
+            self.desk.sync_osd(&mut self.st, &self.covered, self.visible, self.game);
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -728,12 +738,34 @@ impl App {
             }
             Tick::TrayMenu => self.tray_foreground(true),
             Tick::Desk => {
-                if self.st.cfg.widgets.any_enabled() || self.st.cfg.top_pill.mode != smooth_core::config::TopPillMode::Off {
-                    // The clock's seconds, the music progress and the PC numbers.
+                let now = Instant::now();
+                self.desk.sync_osd(&mut self.st, &self.covered, self.visible, self.game);
+                // The widgets and the top pill repaint once a second (the
+                // clock's seconds, the music progress, the PC numbers),
+                // however fast this tick is running for the action display.
+                let full_due = self.desk_full_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(950));
+                if full_due && (self.st.cfg.widgets.any_enabled() || self.st.cfg.top_pill.mode != smooth_core::config::TopPillMode::Off) {
                     self.st.now = util::local_now();
                     self.desk.sync(&self.st, &self.covered, self.visible);
+                    self.desk_full_at = Some(now);
                 }
-                self.after(Tick::Desk, 1000);
+                // While the action display animates or fades, come back at
+                // about 60 fps; while it just sits there, come back in time
+                // for its fade; once it is gone, back to once a second. It
+                // is cleared by sync_osd at its expiry, so nothing repaints
+                // for ever.
+                let wait = match &self.st.osd {
+                    Some(o) => {
+                        let left = o.until.saturating_duration_since(now).as_millis() as u64;
+                        if (o.frac - o.shown).abs() > 0.0015 || left < 260 || o.born.elapsed() < Duration::from_millis(140) {
+                            16
+                        } else {
+                            left.saturating_sub(200).clamp(16, 1000)
+                        }
+                    }
+                    None => 1000,
+                };
+                self.after(Tick::Desk, wait);
             }
         }
     }
@@ -944,6 +976,15 @@ impl App {
                 self.dirty |= topic::PLAYERS;
             }
             Msg::Track(t) => {
+                // The same song starting or stopping is worth saying; a new
+                // song, or the first word about one, is not.
+                let was = st.track.as_ref().map(|t| (t.app.clone(), t.title.clone(), t.playing));
+                let toggled = match (&was, &t) {
+                    (Some((app, title, playing)), Some(n)) if *app == n.app && *title == n.title && *playing != n.playing => {
+                        Some((n.playing, n.title.clone(), n.artist.clone()))
+                    }
+                    _ => None,
+                };
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
                     Some(p) => {
@@ -956,6 +997,10 @@ impl App {
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                if let Some((playing, title, artist)) = toggled {
+                    let glyph = if playing { crate::ui::g::PLAY } else { crate::ui::g::PAUSE };
+                    self.osd_show(OsdKind::Media, if playing { 1.0 } else { 0.0 }, glyph, title, artist);
+                }
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
@@ -985,9 +1030,22 @@ impl App {
                 }
             }
             Msg::Screens(v) => {
+                // While the brightness slider is being dragged it knows
+                // better, and it is already on screen; a change from
+                // elsewhere (the keyboard, Windows) gets the display. The
+                // first word about the screens says nothing.
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
+                    let changed = v
+                        .iter()
+                        .filter_map(|n| st.screens.iter().find(|o| o.monitor == n.monitor).map(|o| (n.monitor, o.level, n.level)))
+                        .filter(|(_, old, new)| (old - new).abs() > 0.001)
+                        .max_by_key(|(monitor, _, _)| *monitor == st.main);
                     st.screens = v;
                     self.dirty |= topic::SOUND;
+                    if let Some((_, _, level)) = changed {
+                        let text = smooth_core::i18n::percent((level.clamp(0.0, 1.0) * 100.0).round() as u32);
+                        self.osd_show(OsdKind::Brightness, level, crate::ui::g::SUN, text, tr("Brightness").into());
+                    }
                 }
             }
             Msg::Schemes((mode, plans)) => {
@@ -997,8 +1055,17 @@ impl App {
                 }
             }
             Msg::InUse(v) => {
+                // The only microphone signal there is: a program started or
+                // stopped using it. Nothing reports the microphone being
+                // muted, so that cannot be shown.
+                let using = !v.microphone.is_empty();
+                let changed = self.mic_in_use.replace(using).is_some_and(|was| was != using);
                 st.in_use = v;
                 self.dirty |= topic::PRIVACY;
+                if changed {
+                    let text = tr(if using { "On" } else { "Off" }).into();
+                    self.osd_show(OsdKind::Mic, if using { 1.0 } else { 0.0 }, crate::ui::g::MIC, text, String::new());
+                }
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
@@ -1275,7 +1342,10 @@ impl App {
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
-        let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
+        // Always 128, whatever the screens: the magnifier outgrows a smaller
+        // source even at 100% (see icons::SIZE). The swap still drops the
+        // cache if the size ever changes.
+        let px = 128;
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
@@ -1332,6 +1402,46 @@ impl App {
         }
         self.wallpaper();
         self.look_around();
+    }
+
+    /// Smooth Windows build: show the action display for a change, in the
+    /// style chosen for that kind of change. In a game nothing of ours is
+    /// in the way, as before. A fresh display fills from empty; one already
+    /// on screen keeps its fill and eases to the new value.
+    pub fn osd_show(&mut self, kind: OsdKind, frac: f32, glyph: char, text: String, sub: String) {
+        if self.game {
+            return;
+        }
+        let cfg = &self.st.cfg.osd;
+        let style = match kind {
+            OsdKind::Volume => cfg.volume,
+            OsdKind::Brightness => cfg.brightness,
+            OsdKind::Media => cfg.media,
+            OsdKind::Mic => cfg.mic,
+        };
+        let seconds = cfg.seconds();
+        let now = Instant::now();
+        let (shown, born) = match &self.st.osd {
+            Some(o) if o.until > now && o.kind == kind => (o.shown, o.born),
+            // A different kind takes over the window: keep the fill where it
+            // is, but fade in again so the change of subject is seen.
+            Some(o) if o.until > now => (o.shown, now - Duration::from_millis(60)),
+            _ => (0.0, now),
+        };
+        self.st.osd = Some(crate::state::Osd {
+            kind,
+            style,
+            frac: smooth_core::config::osd_frac(frac),
+            shown,
+            glyph,
+            text,
+            sub,
+            born,
+            at: now,
+            until: now + Duration::from_secs_f32(seconds),
+        });
+        self.dirty |= topic::PILL;
+        self.later(Tick::Desk, 16);
     }
 
     /// Something other than the keys has changed the volume, and Windows is about to say so.
@@ -2367,7 +2477,11 @@ impl App {
             DeskEv::Volume(d) => {
                 let v = (self.st.sound.volume + d).clamp(0.0, 1.0);
                 self.st.sound.volume = v;
+                if d > 0.0 {
+                    self.st.sound.muted = false;
+                }
                 let _ = self.to.audio.send(smooth_platform::audio::Cmd::Volume(v));
+                self.volume_shown();
             }
             DeskEv::TimerPause => {
                 if let Some(t) = &mut self.st.timer {
@@ -2381,6 +2495,7 @@ impl App {
             DeskEv::Refresh => {}
         }
         self.desk.sync(&self.st, &self.covered, self.visible);
+        self.desk.sync_osd(&mut self.st, &self.covered, self.visible, self.game);
     }
     fn leave(&mut self) {
         self.screen_time();

@@ -3,8 +3,10 @@ use smooth_platform::image::Pixels;
 use smooth_platform::{apps, image, wins};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
-/// Pixels of an app icon; depends on how fine the screens are.
-pub static SIZE: AtomicI32 = AtomicI32::new(64);
+/// Pixels of an app icon. Always 128: the magnifier (and a fine screen)
+/// shows icons well past 64, and a 64-pixel source goes soft from 125% up.
+/// The cache is dropped whenever this changes (see `build` in app.rs).
+pub static SIZE: AtomicI32 = AtomicI32::new(128);
 
 /// Pictures that came with notifications.
 pub const FACE: &str = "face:";
@@ -32,7 +34,7 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // An icon chosen by the user.
     if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
-        return image::load(key, 96).ok();
+        return image::load(key, 192).ok();
     }
     // Without an icon in the program Windows would only give a blank one.
     let own = window.filter(|_| ext == "exe" && !apps::has_icon(key)).and_then(wins::icon);
