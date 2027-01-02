@@ -317,17 +317,15 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.top_pill.mode, top_pill.mode; tr("Always") => TopPillMode::Always, tr("Never") => TopPillMode::Off),
             );
             l.section(tr("Action displays"));
-            l.note(tr("What pops up for the volume, the brightness, the music and the microphone. Changes apply at once."));
-            osd_style_row(l, tr("Style"), tr("Sets all four below"), cfg.osd.style, |c, s| {
+            l.note(tr("What pops up for the volume, the brightness and the microphone. Changes apply at once."));
+            osd_style_row(l, tr("Style"), tr("Sets all three below"), cfg.osd.style, |c, s| {
                 c.osd.style = s;
                 c.osd.volume = s;
                 c.osd.brightness = s;
-                c.osd.media = s;
                 c.osd.mic = s;
             });
             osd_style_row(l, tr("Volume"), "", cfg.osd.volume, |c, s| c.osd.volume = s);
             osd_style_row(l, tr("Brightness"), "", cfg.osd.brightness, |c, s| c.osd.brightness = s);
-            osd_style_row(l, tr("Music"), "", cfg.osd.media, |c, s| c.osd.media = s);
             osd_style_row(l, tr("Microphone"), "", cfg.osd.mic, |c, s| c.osd.mic = s);
             l.pick(
                 tr("Where it appears"),

@@ -1,6 +1,7 @@
 //! Alt+Tab: live pictures of every window, numbered, filtered by typing.
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::config::switcher_close_rect;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 
@@ -66,7 +67,8 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+        // Room on the right for the close cross, drawn below.
+        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 44.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
         if i < 9 {
@@ -80,6 +82,12 @@ pub fn draw(ui: &mut Ui) {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         }
         ui.out.thumbs.push((*hwnd, shot));
+        // Smooth Windows build: a close cross on every tile, as in the
+        // native Alt+Tab, so a window can be closed with the mouse while
+        // Alt is held. Declared after the tile's own spot, so it wins
+        // the hit test where they overlap; the switcher stays open with
+        // the other windows (see Act::CloseWindow).
+        ui.icon_button(switcher_close_rect(r), g::CLOSE, &format!("{} {}", tr("Close"), win.title), Act::CloseWindow(*hwnd));
     }
 }
 

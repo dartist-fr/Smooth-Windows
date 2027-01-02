@@ -375,12 +375,12 @@ pub struct Shot {
 pub enum OsdKind {
     Volume,
     Brightness,
-    Media,
     Mic,
 }
 
 /// Smooth Windows build: the little display that pops up when the volume,
-/// the brightness, the music or the microphone changes. `frac` is where the
+/// the brightness or the microphone changes. Playing or pausing music
+/// shows nothing (removed in sw.12). `frac` is where the
 /// fill is going, `shown` where the animation has got it to; the desk draws
 /// it and clears it once `until` has passed.
 #[derive(Clone, Debug)]

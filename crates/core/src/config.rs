@@ -2,6 +2,7 @@
 use crate::color::Color;
 use crate::feeds::Town;
 use crate::widgets::Widgets;
+use crate::{rect, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -451,8 +452,9 @@ pub fn top_pill_shown(mode: TopPillMode, visible: bool, covered: bool, _mouse_to
 }
 
 /// Smooth Windows build: the little display that pops up when the volume,
-/// the brightness, the music or the microphone changes. `style` is the
-/// choice for everything at once (the settings copy it into the four
+/// the brightness or the microphone changes. Music playing or pausing
+/// shows nothing (removed in sw.12 at the user's request). `style` is the
+/// choice for everything at once (the settings copy it into the three
 /// per-action styles); each action can then be given its own look.
 /// `accent` is `#rrggbb`, or empty to follow the theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -461,7 +463,6 @@ pub struct Osd {
     pub style: OsdStyle,
     pub volume: OsdStyle,
     pub brightness: OsdStyle,
-    pub media: OsdStyle,
     pub mic: OsdStyle,
     pub place: OsdPlace,
     /// How big the display is, as a multiple of its usual size (0.7–1.6).
@@ -476,7 +477,6 @@ impl Default for Osd {
             style: OsdStyle::Circle,
             volume: OsdStyle::Circle,
             brightness: OsdStyle::Circle,
-            media: OsdStyle::GlassPill,
             mic: OsdStyle::GlassPill,
             place: OsdPlace::BottomCenter,
             size: Self::SIZE_DEFAULT,
@@ -523,6 +523,28 @@ pub fn osd_sweep(style: OsdStyle, frac: f32) -> f32 {
         OsdStyle::Circle => 360.0 * osd_frac(frac),
         OsdStyle::Arc => 180.0 * osd_frac(frac),
         OsdStyle::Bar | OsdStyle::GlassPill | OsdStyle::Minimal => 0.0,
+    }
+}
+
+/// Smooth Windows build: the close cross of one Alt+Tab tile, top right
+/// of the tile, always shown so it can be found with the mouse while Alt
+/// is held, as in the native switcher. 28 px square: a comfortable
+/// target that stays inside the tile's title row.
+pub fn switcher_close_rect(tile: Rect) -> Rect {
+    rect(tile.right() - 32.0, tile.y + 1.0, 28.0, 28.0)
+}
+
+/// Smooth Windows build: which tile is selected after the tile at
+/// `closed` was closed from the switcher and `remaining` are left. The
+/// same window stays selected when one before it goes; closing the
+/// selected one hands the selection to the next, or to the new last.
+pub fn switcher_selected_after_close(selected: usize, closed: usize, remaining: usize) -> usize {
+    if remaining == 0 {
+        0
+    } else if closed < selected {
+        selected - 1
+    } else {
+        selected.min(remaining - 1)
     }
 }
 
@@ -1203,18 +1225,22 @@ mod tests {
         let old = Config::parse("[bar]\nhide = \"never\"\n");
         assert_eq!(old.osd, Osd::default());
         assert_eq!((old.osd.style, old.osd.volume, old.osd.brightness), (OsdStyle::Circle, OsdStyle::Circle, OsdStyle::Circle));
-        assert_eq!((old.osd.media, old.osd.mic), (OsdStyle::GlassPill, OsdStyle::GlassPill));
+        assert_eq!(old.osd.mic, OsdStyle::GlassPill);
         assert_eq!(old.osd.place, OsdPlace::BottomCenter);
         assert_eq!((old.osd.size(), old.osd.seconds(), old.osd.accent.as_str()), (1.0, 1.6, ""));
         assert_eq!((OsdStyle::default(), OsdPlace::default()), (OsdStyle::Circle, OsdPlace::BottomCenter));
         // A file that sets one thing keeps the defaults for the rest.
-        let one = Config::parse("[osd]\nmedia = \"minimal\"\n");
-        assert_eq!((one.osd.media, one.osd.volume, one.osd.mic), (OsdStyle::Minimal, OsdStyle::Circle, OsdStyle::GlassPill));
+        // A sw.11 file still carrying the removed music style parses, the
+        // key is simply ignored, and the rest is kept.
+        let one = Config::parse("[osd]\nmedia = \"minimal\"\nvolume = \"bar\"\n");
+        assert_eq!((one.osd.volume, one.osd.mic), (OsdStyle::Bar, OsdStyle::GlassPill));
+        let saved = toml::to_string_pretty(&one).unwrap();
+        let osd = saved.split("[osd]").nth(1).unwrap();
+        assert!(!osd.contains("media"));
         let mut c = Config::default();
         c.osd.style = OsdStyle::Arc;
         c.osd.volume = OsdStyle::Bar;
         c.osd.brightness = OsdStyle::Minimal;
-        c.osd.media = OsdStyle::Circle;
         c.osd.mic = OsdStyle::Arc;
         c.osd.place = OsdPlace::TopRight;
         c.osd.size = 1.25;
@@ -1262,5 +1288,35 @@ mod tests {
             assert_eq!(osd_sweep(style, 0.5), 0.0);
             assert_eq!(osd_sweep(style, 1.0), 0.0);
         }
+    }
+
+    #[test]
+    fn switcher_close_cross_is_top_right_and_inside_the_tile() {
+        let tile = rect(100.0, 50.0, 330.0, 236.0);
+        let x = switcher_close_rect(tile);
+        assert_eq!((x.x, x.y, x.w, x.h), (398.0, 51.0, 28.0, 28.0));
+        assert!(x.contains(x.cx(), x.cy()));
+        assert!(x.right() <= tile.right() && x.y >= tile.y);
+        // The middle of the tile and its title are not the cross.
+        assert!(!x.contains(tile.cx(), tile.cy()));
+        assert!(!x.contains(tile.x + 40.0, tile.y + 14.0));
+        // Even a narrow tile keeps the cross inside it.
+        let small = rect(0.0, 0.0, 120.0, 100.0);
+        let x = switcher_close_rect(small);
+        assert!(x.x >= small.x && x.right() <= small.right());
+    }
+
+    #[test]
+    fn switcher_selection_survives_closing_a_window() {
+        // Closing before the selection: same window stays selected.
+        assert_eq!(switcher_selected_after_close(2, 0, 3), 1);
+        // Closing the selected one: the next takes its place.
+        assert_eq!(switcher_selected_after_close(1, 1, 3), 1);
+        // Closing the selected last one: the new last is selected.
+        assert_eq!(switcher_selected_after_close(3, 3, 3), 2);
+        // Closing after the selection changes nothing.
+        assert_eq!(switcher_selected_after_close(0, 2, 3), 0);
+        // Closing the only window leaves a harmless zero.
+        assert_eq!(switcher_selected_after_close(0, 0, 0), 0);
     }
 }

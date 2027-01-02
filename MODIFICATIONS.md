@@ -294,40 +294,31 @@ conservées intégralement. Version affichée `0.6.0-sw.4`.
     molette par application, partage téléphone par QR code, dock sur
     tous les écrans, icônes du bureau cachées.
 
-## Build 0.6.0-sw.11
 
-27. **Pastille du haut sans souris-en-haut** : le mode « souris en haut »
-    de la sw.10 est retiré ; la pastille est éteinte par défaut, un
-    ancien réglage `mouse-top` est migré vers éteint, et seul le mode
-    « toujours » reste proposé dans les Réglages. Aucun encadré ne se
-    déclenche plus quand la souris touche le haut de l'écran.
-28. **Affichages d'actions personnalisables** (nouveau, section `[osd]`
-    de `config.toml`, Réglages → Barre → Affichages d'actions) :
-    volume, luminosité, lecture/pause et micro s'affichent dans une
-    fenêtre en verre séparée, au style choisi par action — cercle qui
-    se remplit avec pourcentage au centre (défaut volume et
-    luminosité), arc, barre droite, pilule en verre (défaut musique et
-    micro) ou minimal sans fond — avec position, taille, couleur
-    d'accent et durée réglables, remplissage animé en douceur et
-    bouton d'essai dans les Réglages. La pilule volume de la barre est
-    remplacée par cet affichage ; rien ne s'affiche en jeu plein écran.
-    Limite : aucun signal de micro coupé n'existe dans le code, l'état
-    micro affiché est celui d'un programme qui commence ou arrête de
-    l'utiliser.
-29. **Passe de rendu lisse** : widgets, pastille et affichages
-    d'actions dessinés en suréchantillonnage 2× puis réduits (formes
-    anticrénelées, texte ClearType dessiné à taille réelle), coins
-    arrondis en couverture progressive, couleurs translucides de la
-    palette composées pixel par pixel sur le verre réel au lieu d'être
-    peintes pleines, verre de fond d'écran interpolé au lieu
-    d'échantillonné au plus proche ; icônes d'applications demandées
-    en 128 px (la loupe dépassait la source de 64 px dès 125 %),
-    pilule centrée aux hauteurs de barre extrêmes, fond uni maximisé
-    en fondu, ombre tramée contre les bandes, pochette décodée
-    jusqu'à 640 px, zoom de changement de page raccourci. Le reste du
-    pipeline (Direct2D/DirectWrite, verre compositeur, miniatures
-    DWM jamais agrandies) était déjà anticrénelé et inchangé.
-    Config ascendante sw.10, aucun compteur ni télémétrie.
+27. **Croix de fermeture dans Alt+Tab** : l'aperçu Alt+Tab maintenu
+    n'avait qu'une zone cliquable par fenêtre (basculer), la fermeture
+    n'existait qu'au clavier (Suppr) — impossible de fermer une fenêtre
+    à la souris comme dans le sélecteur natif de Windows. Chaque vignette
+    porte maintenant une croix toujours visible en haut à droite (cible
+    28 px, `switcher_close_rect` testée), déclarée après la zone de la
+    vignette pour gagner le test de clic là où elles se recouvrent.
+    Clic = fermeture propre (`SC_CLOSE`, comme le bouton fermer de la
+    fenêtre, pas de kill), l'aperçu reste ouvert avec les autres
+    fenêtres et une sélection cohérente (`switcher_selected_after_close`
+    testée : même fenêtre gardée si on ferme avant elle, suivante ou
+    nouvelle dernière si on ferme la sélectionnée ; Suppr utilise la
+    même règle). Survol de la croix = sélection de sa fenêtre, clic sur
+    la vignette = basculer, navigation Tab/Shift+Tab/flèches/Échap/
+    relâcher Alt inchangée (flèches haut/bas corrigées pour ne compter
+    que les vignettes, pas les croix).
+
+28. **Plus d'affichage lecture/pause** : l'encadré qui s'allumait à
+    l'écran quand la musique passait en lecture ou en pause est retiré,
+    avec son réglage de style « Musique » dans Réglages → Barre →
+    Affichages d'actions (volume, luminosité et microphone inchangés,
+    cercle par défaut). Une config sw.11 contenant encore `media` dans
+    `[osd]` se lit sans erreur, la clé est ignorée et ne réapparaît pas
+    à l'enregistrement (testé).
 
 ## Compilation
 

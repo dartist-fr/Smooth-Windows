@@ -133,11 +133,16 @@ impl App {
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
+                // From the Alt+Tab cross (sw.12) the switcher stays open
+                // with the other windows and a coherent selection.
+                let closed = self.st.switch.iter().position(|x| *x == h);
                 wins::close(h);
                 self.st.wins.retain(|x| x.hwnd != h);
                 self.st.switch.retain(|x| *x != h);
                 self.switch_all.retain(|x| *x != h);
-                self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
+                if let Some(closed) = closed {
+                    self.st.selected = smooth_core::config::switcher_selected_after_close(self.st.selected, closed, self.st.switch.len());
+                }
                 self.dirty |= topic::ALL;
                 self.after(Tick::Windows, 200);
             }

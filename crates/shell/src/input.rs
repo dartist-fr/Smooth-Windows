@@ -258,7 +258,7 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
+        if let (Some(What::Switcher), Some(Act::Window(w) | Act::CloseWindow(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
             if self.switch_cursor.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
@@ -1213,11 +1213,12 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
+                    let closed = self.st.selected;
                     wins::close(h);
                     self.st.wins.retain(|x| x.hwnd != h);
                     self.st.switch.retain(|x| *x != h);
                     self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
+                    self.st.selected = smooth_core::config::switcher_selected_after_close(self.st.selected, closed, self.st.switch.len());
                     self.dirty |= topic::ALL;
                 }
                 return;
@@ -1244,10 +1245,13 @@ impl App {
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        // Only the tiles themselves, in switcher order: each tile also
+        // carries a close cross spot (sw.12), which is not a row.
+        let tiles: Vec<Rect> = s.page.out.spots.iter().filter(|s| matches!(s.act, Act::Window(_))).map(|s| s.r).collect();
+        let Some(here) = tiles.get(self.st.selected).copied() else { return };
+        let best = tiles.iter().enumerate().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
+            d(a.1).total_cmp(&d(b.1))
         });
         if let Some((i, _)) = best {
             self.st.selected = i;

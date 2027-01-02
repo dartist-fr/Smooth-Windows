@@ -976,15 +976,8 @@ impl App {
                 self.dirty |= topic::PLAYERS;
             }
             Msg::Track(t) => {
-                // The same song starting or stopping is worth saying; a new
-                // song, or the first word about one, is not.
-                let was = st.track.as_ref().map(|t| (t.app.clone(), t.title.clone(), t.playing));
-                let toggled = match (&was, &t) {
-                    (Some((app, title, playing)), Some(n)) if *app == n.app && *title == n.title && *playing != n.playing => {
-                        Some((n.playing, n.title.clone(), n.artist.clone()))
-                    }
-                    _ => None,
-                };
+                // Playing or pausing shows no display (removed in sw.12 at
+                // the user's request); the bar and widgets still follow.
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
                     Some(p) => {
@@ -997,10 +990,6 @@ impl App {
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
-                if let Some((playing, title, artist)) = toggled {
-                    let glyph = if playing { crate::ui::g::PLAY } else { crate::ui::g::PAUSE };
-                    self.osd_show(OsdKind::Media, if playing { 1.0 } else { 0.0 }, glyph, title, artist);
-                }
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
@@ -1416,7 +1405,6 @@ impl App {
         let style = match kind {
             OsdKind::Volume => cfg.volume,
             OsdKind::Brightness => cfg.brightness,
-            OsdKind::Media => cfg.media,
             OsdKind::Mic => cfg.mic,
         };
         let seconds = cfg.seconds();
